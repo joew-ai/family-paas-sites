@@ -1,0 +1,112 @@
+import cf from "cloudfront";
+
+// CloudFront Functions, JavaScript runtime 2.0.
+// Viewer-request routing for *.sites.heywegner.com. Requires the KeyValueStore
+// association (keys: <slug> -> {"g":0|1,"t":"<gate token>"}). MCP_ORIGIN is the API
+// Gateway host for mcp.sites.heywegner.com, injected by Terraform templatefile().
+
+var kvs = cf.kvs();
+
+var SITE_SUFFIX = ".sites.heywegner.com";
+var MCP_LABEL = "mcp";
+var MCP_ORIGIN = "${mcp_origin}";
+var GATE_COOKIE = "__sites_gate";
+var GATE_PATH = "/__gate";
+var SLUG_RE = /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/;
+var RESERVED = { api: true, gate: true, www: true, admin: true };
+
+function response(statusCode, statusDescription, contentType, body, extraHeaders) {
+  var headers = {
+    "content-type": { value: contentType },
+    "cache-control": { value: "no-store" }
+  };
+  if (extraHeaders) {
+    for (var key in extraHeaders) headers[key] = { value: extraHeaders[key] };
+  }
+  return {
+    statusCode: statusCode,
+    statusDescription: statusDescription,
+    headers: headers,
+    body: { encoding: "text", data: body }
+  };
+}
+
+function notFound() {
+  return response(404, "Not Found", "text/plain; charset=utf-8", "Not found");
+}
+
+function redirect(location) {
+  return response(
+    302,
+    "Found",
+    "text/plain; charset=utf-8",
+    "Redirecting",
+    { location: location }
+  );
+}
+
+async function readKvs(key) {
+  try {
+    var value = await kvs.get(key);
+    return typeof value === "string" ? value : null;
+  } catch (e) {
+    return null;
+  }
+}
+
+async function handler(event) {
+  var request = event.request;
+  var rawHost = (request.headers && request.headers.host && request.headers.host.value) || "";
+  var host = String(rawHost).toLowerCase();
+  var colon = host.indexOf(":");
+  if (colon !== -1) host = host.slice(0, colon);
+
+  if (host.length <= SITE_SUFFIX.length) return notFound();
+  if (host.slice(host.length - SITE_SUFFIX.length) !== SITE_SUFFIX) return notFound();
+  var label = host.slice(0, host.length - SITE_SUFFIX.length);
+  if (!SLUG_RE.test(label)) return notFound();
+
+  if (label === MCP_LABEL) {
+    if (!MCP_ORIGIN) return notFound();
+    cf.updateRequestOrigin({
+      domainName: MCP_ORIGIN,
+      hostHeader: MCP_ORIGIN,
+      originAccessControlConfig: { enabled: false },
+      customOriginConfig: { port: 443, protocol: "https", sslProtocols: ["TLSv1.2"] }
+    });
+    return request;
+  }
+
+  if (RESERVED[label]) return notFound();
+
+  var method = request.method || "GET";
+  if (method !== "GET" && method !== "HEAD") {
+    return response(405, "Method Not Allowed", "text/plain; charset=utf-8", "Method not allowed");
+  }
+
+  var raw = await readKvs(label);
+  if (raw === null) return notFound();
+  var site;
+  try {
+    site = JSON.parse(raw);
+  } catch (e) {
+    return notFound();
+  }
+  if (!site || (site.g !== 0 && site.g !== 1)) return notFound();
+
+  if (site.g === 1) {
+    var cookie = request.cookies && request.cookies[GATE_COOKIE] && request.cookies[GATE_COOKIE].value;
+    if (typeof cookie !== "string" || cookie !== site.t) {
+      return redirect(GATE_PATH + "?site=" + encodeURIComponent(label));
+    }
+  }
+
+  var uri = typeof request.uri === "string" && request.uri.length > 0 ? request.uri : "/";
+  if (uri.indexOf("\\") !== -1 || uri.indexOf("//") !== -1 || uri.indexOf("..") !== -1) {
+    return notFound();
+  }
+  if (uri.charAt(0) !== "/") return notFound();
+  if (uri.charAt(uri.length - 1) === "/") uri = uri + "index.html";
+  request.uri = "/sites/" + label + uri;
+  return request;
+}

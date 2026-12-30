@@ -1,0 +1,26 @@
+workload_account_id  = "" # joe_workload account ID
+platform_account_id  = "" # joe_platform account ID (holds heywegner.com)
+parent_zone_id       = "" # heywegner.com hosted zone ID (family-paas terraform/domains output)
+parent_dns_role_arn  = "arn:aws:iam::000000000000:role/family-paas-joe-dns"
+
+parent_domain = "heywegner.com"
+site_label    = "sites"
+
+allowed_subjects  = ["joe"]
+allowed_redirects = ["https://chatgpt.com/connector_platform_oauth_redirect"]
+allowed_origins   = ["https://chatgpt.com"]
+
+# Generate with:
+#   npx tsx -e 'import("./src/oauth.js").then(m => console.log(m.hashPassword("your-password")))'
+oauth_password_hash = ""
+
+throttling_rate_limit  = 5
+throttling_burst_limit = 10
+
+sweep_schedule_expression = "cron(17 4 * * ? *)"
+sweep_schedule_timezone   = "America/Chicago"
+
+# Permanent-site approval notifications: HTTPS receiver (Open WebUI-side) that
+# posts title + preview + approval link to the operator. Optional.
+approval_webhook_url   = ""
+approval_webhook_token = ""

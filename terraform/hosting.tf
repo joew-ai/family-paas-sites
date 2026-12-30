@@ -1,0 +1,210 @@
+# Shared content bucket: every site is the prefix sites/<slug>/ inside this one
+# private bucket. Only the distribution (OAC) and the site lambdas can read or
+# write it.
+
+resource "aws_s3_bucket" "sites" {
+  bucket = "${var.app_name}-content-${var.environment}-${var.workload_account_id}"
+
+  tags = {
+    Name        = "${var.app_name}-content"
+    Environment = var.environment
+    ManagedBy   = "terraform"
+  }
+}
+
+resource "aws_s3_bucket_public_access_block" "sites" {
+  bucket = aws_s3_bucket.sites.id
+
+  block_public_acls       = true
+  block_public_policy     = true
+  ignore_public_acls      = true
+  restrict_public_buckets = true
+}
+
+resource "aws_s3_bucket_server_side_encryption_configuration" "sites" {
+  bucket = aws_s3_bucket.sites.id
+
+  rule {
+    apply_server_side_encryption_by_default {
+      sse_algorithm = "AES256"
+    }
+  }
+}
+
+resource "aws_cloudfront_origin_access_control" "sites" {
+  name                              = "${var.app_name}-sites-oac-${var.environment}"
+  description                       = "OAC for the ${var.app_name} content bucket"
+  origin_access_control_origin_type = "s3"
+  signing_behavior                  = "always"
+  signing_protocol                  = "sigv4"
+}
+
+resource "aws_s3_bucket_policy" "sites" {
+  bucket = aws_s3_bucket.sites.id
+
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Sid       = "AllowCloudFrontDistribution"
+      Effect    = "Allow"
+      Principal = { Service = "cloudfront.amazonaws.com" }
+      Action    = "s3:GetObject"
+      Resource  = "${aws_s3_bucket.sites.arn}/*"
+      Condition = {
+        StringEquals = {
+          "AWS:SourceArn" = aws_cloudfront_distribution.sites.arn
+        }
+      }
+    }]
+  })
+
+  depends_on = [aws_s3_bucket_public_access_block.sites]
+}
+
+# Slug registry + per-site gate flags/tokens, read by the viewer-request
+# function. Written at runtime by the mcp and sweep lambdas.
+resource "aws_cloudfront_key_value_store" "sites" {
+  name    = "${var.app_name}-routing-${var.environment}"
+  comment = "Site slug -> routing config for *.${local.site_domain}"
+}
+
+resource "aws_cloudfront_function" "site_router" {
+  name    = "${var.app_name}-site-router-${var.environment}"
+  runtime = "cloudfront-js-2.0"
+  comment = "Host routing and access-code gate for *.${local.site_domain}"
+  publish = true
+
+  code = templatefile("${path.module}/../edge/site-router.js.tftpl", {
+    mcp_origin = "${module.api.api_id}.execute-api.${var.region}.amazonaws.com"
+  })
+
+  key_value_store_associations = [aws_cloudfront_key_value_store.sites.arn]
+}
+
+# Behavior matching is path-only, so without this the /__gate page would also
+# answer on the distribution's default *.cloudfront.net hostname. Only real,
+# non-reserved site hosts reach the gate origin.
+resource "aws_cloudfront_function" "gate_host_check" {
+  name    = "${var.app_name}-gate-host-${var.environment}"
+  runtime = "cloudfront-js-2.0"
+  comment = "Allow /__gate only on site hosts under *.${local.site_domain}"
+  publish = true
+
+  code = file("${path.module}/../edge/gate-host-check.js")
+}
+
+resource "aws_cloudfront_distribution" "sites" {
+  enabled         = true
+  is_ipv6_enabled = true
+  price_class     = "PriceClass_100"
+  aliases         = ["*.${local.site_domain}"]
+  comment         = "Family-PaaS sites (${local.site_domain})"
+
+  origin {
+    domain_name              = aws_s3_bucket.sites.bucket_regional_domain_name
+    origin_id                = "sites-content"
+    origin_access_control_id = aws_cloudfront_origin_access_control.sites.id
+  }
+
+  # Control plane and gate. The routing function repoints the mcp host here
+  # with cf.updateRequestOrigin(); /__gate uses the ordered behavior below.
+  origin {
+    domain_name = "${module.api.api_id}.execute-api.${var.region}.amazonaws.com"
+    origin_id   = "sites-api"
+
+    custom_origin_config {
+      http_port              = 80
+      https_port             = 443
+      origin_protocol_policy = "https-only"
+      origin_ssl_protocols   = ["TLSv1.2"]
+    }
+  }
+
+  # Static sites. The viewer-request function rewrites the URI to
+  # /sites/<slug>/..., which is what the cache key is built from, so sites can
+  # never share a cache entry. TTLs are left to the origin Cache-Control values
+  # written by put_files (no-cache, or immutable for hashed assets).
+  default_cache_behavior {
+    allowed_methods        = ["GET", "HEAD", "OPTIONS"]
+    cached_methods         = ["GET", "HEAD"]
+    target_origin_id       = "sites-content"
+    viewer_protocol_policy = "redirect-to-https"
+    compress               = true
+
+    forwarded_values {
+      query_string = false
+      cookies {
+        forward = "none"
+      }
+    }
+
+    min_ttl     = 0
+    default_ttl = 0
+    max_ttl     = 31536000
+
+    function_association {
+      event_type   = "viewer-request"
+      function_arn = aws_cloudfront_function.site_router.arn
+    }
+  }
+
+  # Access-code gate: never cached, never rewritten, POST allowed so the code
+  # can be submitted. Cookies are forwarded so Set-Cookie reaches the viewer.
+  ordered_cache_behavior {
+    path_pattern           = "/__gate*"
+    allowed_methods        = ["GET", "HEAD", "OPTIONS", "POST"]
+    cached_methods         = ["GET", "HEAD"]
+    target_origin_id       = "sites-api"
+    viewer_protocol_policy = "redirect-to-https"
+    compress               = false
+
+    forwarded_values {
+      query_string = true
+      headers      = ["content-type"]
+      cookies {
+        forward = "all"
+      }
+    }
+
+    min_ttl     = 0
+    default_ttl = 0
+    max_ttl     = 0
+
+    function_association {
+      event_type   = "viewer-request"
+      function_arn = aws_cloudfront_function.gate_host_check.arn
+    }
+  }
+
+  # Missing objects come back from S3 as 403 (OAC) or 404; present both as a
+  # plain 404.
+  custom_error_response {
+    error_code            = 403
+    response_code         = 404
+    error_caching_min_ttl = 10
+  }
+
+  custom_error_response {
+    error_code            = 404
+    response_code         = 404
+    error_caching_min_ttl = 10
+  }
+
+  restrictions {
+    geo_restriction {
+      restriction_type = "none"
+    }
+  }
+
+  viewer_certificate {
+    acm_certificate_arn      = aws_acm_certificate_validation.wildcard.certificate_arn
+    ssl_support_method       = "sni-only"
+    minimum_protocol_version = "TLSv1.2_2021"
+  }
+
+  tags = {
+    Name        = "${var.app_name}-cdn"
+    Environment = var.environment
+    ManagedBy   = "terraform"
+  }
+}
