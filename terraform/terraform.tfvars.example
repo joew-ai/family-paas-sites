@@ -20,7 +20,6 @@ throttling_burst_limit = 10
 sweep_schedule_expression = "cron(17 4 * * ? *)"
 sweep_schedule_timezone   = "America/Chicago"
 
-# Permanent-site approval notifications: HTTPS receiver (Open WebUI-side) that
-# posts title + preview + approval link to the operator. Optional.
-approval_webhook_url   = ""
-approval_webhook_token = ""
+# Gate API throttling (separate from the control-plane API limits above)
+gate_throttling_rate_limit  = 1
+gate_throttling_burst_limit = 2

@@ -94,12 +94,13 @@ test("authorize: form, wrong password, and PKCE code exchange", async () => {
   assert.equal(wrongVerifier.statusCode, 400);
   assert.equal(parseBody(wrongVerifier).error, "invalid_grant");
 
+  // a failed PKCE attempt does not burn the code; the correct exchange still works
+  const tokens = await exchangeCode(handler, code);
+  assert.equal(tokens.statusCode, 200);
+
   const replay = await exchangeCode(handler, code);
   assert.equal(replay.statusCode, 400, "auth codes are single-use");
 
-  const fresh = await authorizeCode(handler);
-  const tokens = await exchangeCode(handler, fresh);
-  assert.equal(tokens.statusCode, 200);
   const body = parseBody(tokens);
   assert.equal(body.token_type, "Bearer");
   assert.equal(body.scope, "sites:manage");
@@ -119,6 +120,22 @@ test("authorize: form, wrong password, and PKCE code exchange", async () => {
     }),
   );
   assert.equal(mcp.statusCode, 200);
+
+  // a mismatched client_id does not burn the refresh token
+  const badClient = await handler(
+    apiEvent({
+      method: "POST",
+      path: "/token",
+      headers: { "content-type": "application/x-www-form-urlencoded" },
+      body: formBody({
+        grant_type: "refresh_token",
+        refresh_token: String(body.refresh_token),
+        client_id: "other-client",
+      }),
+    }),
+  );
+  assert.equal(badClient.statusCode, 400);
+  assert.equal(parseBody(badClient).error, "invalid_grant");
 
   // refresh rotates the pair and the old token stops working
   const refreshed = await handler(

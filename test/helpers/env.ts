@@ -55,7 +55,6 @@ export function makeHttpHandler(world: World) {
   return createHttpHandler({
     issuer: ISSUER,
     resource: RESOURCE,
-    approver: "joe",
     oauth: world.oauth,
     mcp: {
       issuer: ISSUER,

@@ -13,7 +13,8 @@ locals {
   gate_log_group_arn  = "arn:aws:logs:${var.region}:${var.workload_account_id}:log-group:${local.gate_log_group}:*"
   sweep_log_group_arn = "arn:aws:logs:${var.region}:${var.workload_account_id}:log-group:${local.sweep_log_group}:*"
 
-  module_ref = "a59d41e0469d1a1336110fa2d6e46ee07f2eb168"
+  # family-paas modules are pinned to commit a59d41e0469d1a1336110fa2d6e46ee07f2eb168;
+  # a module source cannot interpolate locals, so bump every source string together.
 }
 
 data "aws_caller_identity" "current" {}

@@ -1,5 +1,4 @@
 import type { APIGatewayProxyEventV2, APIGatewayProxyStructuredResultV2 } from "aws-lambda";
-import { createAdminHandler } from "./admin.js";
 import { createMcpHandler, type McpConfig } from "./mcp.js";
 import {
   authorizationServerMetadata,
@@ -16,8 +15,6 @@ import {
 export interface HttpConfig {
   issuer: string;
   resource: string;
-  /** Name recorded when the human approves a permanent site. */
-  approver: string;
   oauth: OAuthConfig;
   mcp: McpConfig;
 }
@@ -45,7 +42,6 @@ function toResult(result: OAuthResult): APIGatewayProxyStructuredResultV2 {
 
 export function createHttpHandler(config: HttpConfig) {
   const mcp = createMcpHandler(config.mcp);
-  const admin = createAdminHandler({ deps: config.mcp.deps, approver: config.approver });
 
   return async (
     event: APIGatewayProxyEventV2,
@@ -106,7 +102,6 @@ export function createHttpHandler(config: HttpConfig) {
         ),
       );
     }
-    if (path === "/__admin/approve") return admin(event);
     if (path === "/mcp") return mcp(event, context);
 
     return json(404, { error: "Not found" });

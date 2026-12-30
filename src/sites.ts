@@ -10,7 +10,6 @@ import {
   validContentType,
 } from "./slugs.js";
 import type { SiteRecord, Store } from "./store.js";
-import { randomToken, sha256Hex } from "./tokens.js";
 
 export class SiteError extends Error {
   constructor(
@@ -68,8 +67,7 @@ export interface PublicSite {
   compute: boolean;
   file_count: number;
   byte_count: number;
-  approved_by?: string;
-  approved_at?: string;
+  permanent_at?: string;
 }
 
 export function publicSite(site: SiteRecord, now: Date): PublicSite {
@@ -90,8 +88,7 @@ export function publicSite(site: SiteRecord, now: Date): PublicSite {
     compute: site.compute,
     file_count: site.fileCount,
     byte_count: site.byteCount,
-    ...(site.approvedBy ? { approved_by: site.approvedBy } : {}),
-    ...(site.approvedAt ? { approved_at: site.approvedAt } : {}),
+    ...(site.permanentAt ? { permanent_at: site.permanentAt } : {}),
   };
 }
 
@@ -270,13 +267,11 @@ export async function putFiles(
     );
   }
 
+  const writtenKeys: string[] = [];
   for (const file of prepared) {
-    await deps.objects.putObject(
-      siteObjectKey(site.slug, file.path),
-      file.body,
-      file.contentType,
-      file.cacheControl,
-    );
+    const key = siteObjectKey(site.slug, file.path);
+    await deps.objects.putObject(key, file.body, file.contentType, file.cacheControl);
+    writtenKeys.push(key);
   }
 
   const now = nowOf(deps);
@@ -284,7 +279,13 @@ export async function putFiles(
   site.fileCount = fileCount;
   site.byteCount = byteCount;
   touch(site, now);
+  // fileCount/byteCount/file sizes are a read-modify-write without optimistic
+  // locking; concurrent put_files calls for one slug can lose accounting. Fine
+  // at one-operator scale, noted as a known limit.
   if (!(await deps.store.putSite(site))) {
+    // The site vanished between read and write: do not leave orphaned objects
+    // behind (the sweep only looks at prefixes of sites that still exist).
+    await deps.objects.deleteObjects(writtenKeys).catch(() => {});
     throw new SiteError("site_not_found", `Site "${site.slug}" was deleted during the update.`);
   }
 
@@ -320,12 +321,15 @@ export async function deleteFiles(
     }
     keys.push(siteObjectKey(site.slug, path));
   }
-  await deps.objects.deleteObjects(keys);
+  // Update the record first: if the site was deleted concurrently, nothing is
+  // removed from storage. (If the object delete then fails, the record already
+  // omits the files and the sweep removes the whole prefix eventually.)
   site.files = files;
   touch(site, nowOf(deps));
   if (!(await deps.store.putSite(site))) {
     throw new SiteError("site_not_found", `Site "${site.slug}" was deleted during the update.`);
   }
+  await deps.objects.deleteObjects(keys);
   return {
     slug: site.slug,
     files_deleted: removed,
@@ -379,125 +383,25 @@ export async function deleteSite(
   return { slug: site.slug, deleted: true };
 }
 
-// --- permanent-site approval -------------------------------------------------
+// --- permanence --------------------------------------------------------------
 
-export interface ApprovalRecord {
-  id: string;
-  slug: string;
-  reason: string;
-  status: "pending" | "approved" | "denied";
-  requestedAt: string;
-  expiresAt: string;
-  decidedAt?: string;
-  decidedBy?: string;
-}
-
-export interface PublicApproval {
-  request_id: string;
-  slug: string;
-  reason: string;
-  status: ApprovalRecord["status"];
-  requested_at: string;
-  expires_at: string;
-  decided_at?: string;
-  decided_by?: string;
-}
-
-function publicApproval(record: ApprovalRecord): PublicApproval {
-  return {
-    request_id: record.id,
-    slug: record.slug,
-    reason: record.reason,
-    status: record.status,
-    requested_at: record.requestedAt,
-    expires_at: record.expiresAt,
-    ...(record.decidedAt ? { decided_at: record.decidedAt } : {}),
-    ...(record.decidedBy ? { decided_by: record.decidedBy } : {}),
-  };
-}
-
-export async function requestPermanent(
-  deps: SiteDeps,
-  input: { slug: string; reason: string },
-): Promise<{ approval: PublicApproval; approval_token: string }> {
-  const site = await requireSite(deps, input.slug);
-  if (site.permanent) {
-    throw new SiteError("already_permanent", `Site "${site.slug}" is already permanent.`);
-  }
-  const reason = typeof input.reason === "string" ? input.reason.trim() : "";
-  if (reason.length < 1 || reason.length > 500) {
-    throw new SiteError("invalid_reason", "Provide a reason between 1 and 500 characters.");
-  }
+/**
+ * Marks a site as permanent so the daily expiry sweep never removes it.
+ * There is no server-side approval workflow: the MCP tool description makes
+ * the agent ask the user for explicit confirmation before calling this.
+ */
+export async function makePermanent(deps: SiteDeps, slug: string): Promise<PublicSite> {
+  const site = await requireSite(deps, slug);
   const now = nowOf(deps);
-  const token = randomToken(32);
-  const record: ApprovalRecord = {
-    id: sha256Hex(token),
-    slug: site.slug,
-    reason,
-    status: "pending",
-    requestedAt: now.toISOString(),
-    expiresAt: addDays(now, LIMITS.approvalTtlDays).toISOString(),
-  };
-  const created = await deps.store.put("APPROVAL", record.id, record, {
-    ifNotExists: true,
-    expiresAt: Math.floor(addDays(now, LIMITS.approvalTtlDays).getTime() / 1000),
-  });
-  if (!created) throw new SiteError("approval_conflict", "Approval request collided; try again.");
-  return { approval: publicApproval(record), approval_token: token };
-}
-
-export async function getApproval(deps: SiteDeps, requestId: string): Promise<PublicApproval> {
-  if (!/^[0-9a-f]{64}$/.test(requestId)) {
-    throw new SiteError("approval_not_found", "Approval request not found.");
-  }
-  const record = await deps.store.get<ApprovalRecord>("APPROVAL", requestId);
-  if (!record) throw new SiteError("approval_not_found", "Approval request not found.");
-  return publicApproval(record);
-}
-
-/** Operator-side lookup of a pending approval from the human-held link token. */
-export async function previewApproval(deps: SiteDeps, token: string): Promise<PublicApproval> {
-  if (typeof token !== "string" || token.length < 16 || token.length > 256) {
-    throw new SiteError("approval_not_found", "Approval request not found.");
-  }
-  const record = await deps.store.get<ApprovalRecord>("APPROVAL", sha256Hex(token));
-  if (!record) throw new SiteError("approval_not_found", "Approval request not found.");
-  return publicApproval(record);
-}
-
-export async function decidePermanent(
-  deps: SiteDeps,
-  input: { token: string; approve: boolean; approver: string },
-): Promise<PublicApproval> {
-  const approver = input.approver.trim().slice(0, 80);
-  if (!approver) throw new SiteError("invalid_approver", "Approver is required.");
-  const hashed = sha256Hex(input.token || "");
-  const record = await deps.store.get<ApprovalRecord>("APPROVAL", hashed);
-  if (!record) throw new SiteError("approval_not_found", "Approval request not found.");
-  if (record.status !== "pending") {
-    throw new SiteError("approval_decided", "This approval request was already decided.");
-  }
-  const now = nowOf(deps);
-  if (Date.parse(record.expiresAt) <= now.getTime()) {
-    throw new SiteError("approval_expired", "This approval request has expired.");
-  }
-  record.status = input.approve ? "approved" : "denied";
-  record.decidedAt = now.toISOString();
-  record.decidedBy = approver;
-  if (input.approve) {
-    const site = await deps.store.getSite(record.slug);
-    if (!site) throw new SiteError("site_not_found", "The site no longer exists.");
+  if (!site.permanent) {
     site.permanent = true;
-    site.approvedBy = approver;
-    site.approvedAt = now.toISOString();
-    site.approvalReason = record.reason;
-    site.updatedAt = now.toISOString();
-    await deps.store.putSite(site);
+    site.permanentAt = now.toISOString();
   }
-  await deps.store.put("APPROVAL", record.id, record, {
-    expiresAt: Math.floor(addDays(now, LIMITS.approvalTtlDays).getTime() / 1000),
-  });
-  return publicApproval(record);
+  site.updatedAt = now.toISOString();
+  if (!(await deps.store.putSite(site))) {
+    throw new SiteError("site_not_found", `Site "${site.slug}" was deleted during the update.`);
+  }
+  return publicSite(site, now);
 }
 
 // --- expiry sweep ------------------------------------------------------------
@@ -505,7 +409,6 @@ export async function decidePermanent(
 export interface SweepResult {
   deleted_sites: string[];
   deleted_objects: number;
-  deleted_approvals: number;
   deleted_records: number;
   failed: string[];
 }
@@ -523,7 +426,6 @@ export async function sweepExpired(deps: SiteDeps): Promise<SweepResult> {
   const result: SweepResult = {
     deleted_sites: [],
     deleted_objects: 0,
-    deleted_approvals: 0,
     deleted_records: 0,
     failed: [],
   };
@@ -538,13 +440,6 @@ export async function sweepExpired(deps: SiteDeps): Promise<SweepResult> {
     } catch {
       result.failed.push(site.slug);
     }
-  }
-  for (const approval of await deps.store.list<ApprovalRecord>("APPROVAL")) {
-    const expired = Date.parse(approval.value.expiresAt) <= now.getTime();
-    const stale = approval.value.status !== "pending";
-    if (!expired && !stale) continue;
-    await deps.store.delete("APPROVAL", approval.id);
-    result.deleted_approvals += 1;
   }
   // OAuth auth codes, access/refresh tokens and device-flow records are stored
   // with an expiresAt; the table has no DynamoDB TTL, so prune them here.

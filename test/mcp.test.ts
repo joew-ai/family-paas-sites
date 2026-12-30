@@ -134,23 +134,14 @@ test("full site lifecycle through MCP tools", async () => {
   const listed = await callTool(handler, access_token, "list_sites");
   assert.equal((listed.body.result?.structuredContent?.sites as unknown[]).length, 1);
 
-  const permanent = await callTool(handler, access_token, "request_permanent", {
-    slug: "demo",
-    reason: "will keep",
-  });
-  const approval = permanent.body.result?.structuredContent as Record<string, unknown>;
-  assert.equal(approval.status, "pending");
-  assert.deepEqual(
-    Object.keys(approval).sort(),
-    ["expires_at", "reason", "request_id", "requested_at", "slug", "status"],
-    "the approval token never reaches the agent",
-  );
-  assert.match(String(approval.request_id), /^[0-9a-f]{64}$/);
+  const permanent = await callTool(handler, access_token, "make_site_permanent", { slug: "demo" });
+  assert.equal(permanent.body.result?.isError, false);
+  assert.equal(permanent.body.result?.structuredContent?.permanent, true);
+  assert.ok(permanent.body.result?.structuredContent?.permanent_at);
 
-  const status = await callTool(handler, access_token, "get_approval", {
-    request_id: String(approval.request_id),
-  });
-  assert.equal(status.body.result?.structuredContent?.status, "pending");
+  const refetched = await callTool(handler, access_token, "get_site", { slug: "demo" });
+  assert.equal(refetched.body.result?.structuredContent?.permanent, true);
+  assert.equal(refetched.body.result?.structuredContent?.days_remaining, null);
 
   const removedFile = await callTool(handler, access_token, "delete_files", {
     slug: "demo",
@@ -208,7 +199,7 @@ test("request bodies over the cap are rejected", async () => {
     jsonrpc: "2.0",
     id: 1,
     method: "tools/call",
-    params: { name: "put_files", arguments: { slug: "x", files: [{ path: "a.txt", content_text: "z".repeat(600 * 1024) }] } },
+    params: { name: "put_files", arguments: { slug: "x", files: [{ path: "a.txt", content_text: "z".repeat(3_200 * 1024) }] } },
   });
   const response = await handler(
     apiEvent({
@@ -223,4 +214,33 @@ test("request bodies over the cap are rejected", async () => {
     }),
   );
   assert.equal(response.statusCode, 413);
+});
+
+test("an upload at the advertised 2 MiB limit is accepted through /mcp", async () => {
+  const world = makeWorld();
+  const handler = makeHttpHandler(world);
+  const { access_token } = await getTokens(world, handler);
+  await callTool(handler, access_token, "create_site", { slug: "big" });
+
+  const bytes = Buffer.alloc(2 * 1024 * 1024, 0x61); // 2 MiB exactly
+  const response = await handler(
+    mcpEvent(access_token, {
+      jsonrpc: "2.0",
+      id: 1,
+      method: "tools/call",
+      params: {
+        name: "put_files",
+        arguments: {
+          slug: "big",
+          files: [{ path: "big.bin", content_base64: bytes.toString("base64") }],
+        },
+      },
+    }),
+  );
+  assert.equal(response.statusCode, 200, "request body fits inside MAX_REQUEST_BYTES");
+  const body = JSON.parse(response.body!) as {
+    result?: { isError?: boolean; structuredContent?: { byte_count?: number } };
+  };
+  assert.equal(body.result?.isError, false);
+  assert.equal(body.result?.structuredContent?.byte_count, 2 * 1024 * 1024);
 });

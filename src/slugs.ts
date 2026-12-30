@@ -17,10 +17,9 @@ export const LIMITS = {
   maxFilesPerSite: 500,
   maxSiteBytes: 25 * 1024 * 1024,
   maxFileBytes: 2 * 1024 * 1024,
-  maxCallBytes: 512 * 1024,
+  maxCallBytes: 2 * 1024 * 1024,
   maxFilesPerCall: 50,
   lifetimeDays: 14,
-  approvalTtlDays: 7,
 } as const;
 
 export function validateSlug(value: unknown): string | null {

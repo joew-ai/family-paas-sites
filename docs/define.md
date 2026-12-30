@@ -1,11 +1,10 @@
 # Sites service — definition
 
 **Status:** Decisions resolved (2026-12-30). M0 done; M1 (family-paas) is with Joe in parallel; M2
-(control plane + Terraform) and M3 (gate, expiry sweep + OAuth pruning, permanence approval route
-and notification webhook) are written and validated offline (40 tests, typecheck, lint, build,
-`terraform validate`, mocked `terraform test`). **Terraform applies are saved for the end** —
-nothing has been applied; live spikes follow the final apply session. See
-`openspec/changes/add-sites-service/tasks.md`.
+(control plane + Terraform) and M3 (gate, expiry sweep + OAuth pruning, `make_site_permanent`
+tool) are written and validated offline (33 tests, typecheck, lint, build, `terraform validate`,
+mocked `terraform test`). **Terraform applies are saved for the end** — nothing has been applied;
+live spikes follow the final apply session. See `openspec/changes/add-sites-service/tasks.md`.
 **Platform issue:** [josephwegner/family-paas#2](https://github.com/josephwegner/family-paas/issues/2) and
 proposal PR [#3](https://github.com/josephwegner/family-paas/pull/3)
 (`docs/proposals/tenant-namespaces.md`) — the generic central-namespace model in §9.
@@ -17,8 +16,8 @@ A small ChatGPT-Sites-like service where agents create, deploy, update and delet
 
 - Static files (HTML/CSS/JS/…) by default; optional Lambda compute per site (deferred to M4).
 - Public by default; a site may opt into a hard-coded access code enforced at the edge.
-- Auto-destroyed 14 days after creation **or last update**, unless a human explicitly approves
-  the site as permanent.
+- Auto-destroyed 14 days after creation **or last update**, unless the user explicitly confirms
+  marking it permanent (the agent asks in the conversation, then calls `make_site_permanent`).
 - Near-free: one shared CloudFront distribution, S3 prefixes, on-demand DynamoDB, Lambda /
   CloudFront Functions free tier, no per-site DNS, cert, distribution or API Gateway.
 - Driven by an AWS-hosted MCP server; agents never hold AWS credentials.
@@ -58,18 +57,17 @@ Everything lives in `joe_workload` (tenant `joe`), with Terraform state under
          5. rewrite uri → /sites/<slug><uri>   ← the rewritten uri IS the cache key
          6. compute sites (M4): updateRequestOrigin() to the shared runtime Lambda URL
     ├─ default behavior (S3 origin: private bucket, OAC, sites/<slug>/… prefixes)
-    ├─ `/__gate*` behavior → gate API Gateway origin (serves the code form, sets cookie)
+    ├─ `/__gate*` behavior → own gate API Gateway (serves the code form, sets cookie;
+    │                        host-check function + separate low throttle)
     └─ (M4) runtime Lambda Function URL origin
 
   Control plane (API Gateway HTTP API, reachable via mcp.sites.heywegner.com):
     /mcp                     stateless Streamable HTTP MCP Lambda (jev-mcp pattern)
     /oauth/*                 OAuth 2.1 + PKCE (authorize, token, revoke, discovery) + device-code
-    /__admin/approve/*       human-only permanent-site approval (single-use signed link)
 
   Metadata: on-demand DynamoDB `sites` table — slug, created_at, updated_at, expires_at,
-            permanent + approver/reason/timestamps, scrypt access-code hash, gate token,
-            file count/bytes, compute flag, pending approval requests, plus OAuth items
-            (auth codes, hashed access/refresh tokens with TTL).
+            permanent + permanent_at, scrypt access-code hash, gate token, file count/bytes,
+            compute flag, plus OAuth items (auth codes, hashed access/refresh tokens with TTL).
   Cleanup: daily EventBridge Scheduler → sweep Lambda. Deletes S3 prefix, KVS entry, metadata,
            compute bundle; idempotent, retried, safe logs.
   OAuth tokens: opaque random strings (32 bytes), only SHA-256 hashes stored in DynamoDB;
@@ -85,10 +83,10 @@ Mechanics and why:
 | `mcp` host | `updateRequestOrigin()` from the routing function | One distribution, wildcard cert covers `mcp.sites…`. Verify OAC/origin-type handling in a spike; fallback is a separate API Gateway custom domain. |
 | Origin privacy | Private bucket + OAC | Only this distribution can read objects; no direct S3 URLs. |
 | Updates | `Cache-Control: no-cache` + ETag revalidation; optional `immutable` for hashed assets | Overwrites are visible immediately without CloudFront invalidations; no `cloudfront:CreateInvalidation` in the MCP role. Deletes are enforced at the edge via the KVS. |
-| Access code | `POST /__gate` verifies scrypt hash → sets HttpOnly/Secure cookie with a per-site random gate token; edge function compares to KVS | Real server-side check; no crypto in the 1 ms / 10 KB CF Function runtime. Gate API is throttled; changing the code rotates the token. |
+| Access code | `POST /__gate` verifies a scrypt hash → sets HttpOnly/Secure cookie with a per-site random gate token; edge function compares to KVS | Real server-side check; no crypto in the 1 ms / 10 KB CF Function runtime. Codes are at least 8 characters. `/__gate` has its own API Gateway with a separate 1 rps throttle so gate guesses cannot starve the control plane; changing the code rotates the token. |
 | Compute (M4) | Shared runtime Lambda + Function URL origin, per-site bundles in S3 | One execution role for all sites; deleting a site deletes an object. Only read-only S3 access for bundles, no data storage. |
 | Expiry | Daily sweep Lambda, not DynamoDB TTL | TTL is delayed and only deletes the item; the sweep removes every resource and is idempotent. Worst-case lifetime is 14 days + 24 h. |
-| Permanence | Pending request → single-use signed approval link delivered to Joe (Open WebUI notification) → `/__admin/approve` | Approval credential belongs to Joe, never the agent. Requests expire (7 days) and are audited. |
+| Permanence | MCP tool `make_site_permanent({ slug })` | There is no server-side approval workflow or credential: the tool description requires the agent to ask the user for explicit confirmation (stating the site URL) before calling it. Permanence sets `permanent_at` and exempts the site from the sweep. |
 
 ### DNS bootstrap (per the family-paas tenant-namespace model)
 
@@ -110,19 +108,19 @@ step 2 can run are in §9; PR #3 is currently a docs-only proposal (nothing impl
 
 ## 4. MCP tool surface and quotas
 
-Stateless Streamable HTTP, JSON responses, request cap ~512 KiB (jev-mcp style).
+Stateless Streamable HTTP, JSON responses, request body cap 3 MiB (fits a 2 MiB decoded upload after base64 inflation).
 
 - `create_site({ slug, title?, access_code?, compute? })` → URL, `expires_at`, limits
 - `put_files({ slug, files:[{ path, content_text | content_base64, content_type?, immutable? }] })`
 - `delete_files({ slug, paths })`, `set_access_code({ slug, code | null })`
 - `get_site({ slug })`, `list_sites()`, `delete_site({ slug })`
-- `request_permanent({ slug, reason })`, `get_approval({ request_id })`
+- `make_site_permanent({ slug })` — only after the user explicitly confirms in the conversation
 
 Tool descriptions must state plainly that an access code is a simple gate, not identity, and
 that public sites are discoverable via DNS, Certificate Transparency and crawlers.
 
-Initial quotas (adjustable): 20 live sites; 500 files / 25 MB per site; 2 MB per file; ~512 KiB
-per call; compute 256 MB / 5 s per request; log retention 7 days.
+Initial quotas (adjustable): 20 live sites; 500 files / 25 MB per site; 2 MiB per file; 2 MiB
+decoded per call (3 MiB JSON body); compute 256 MB / 5 s per request; log retention 7 days.
 
 ## 5. Security model
 
@@ -134,8 +132,9 @@ per call; compute 256 MB / 5 s per request; log retention 7 days.
   Secrets Manager (jev-mcp used a KMS RSA key to sign JWTs; nothing here needs local
   verification). Access codes use scrypt with a per-site salt; site objects use S3 SSE-S3
   (AES-256, free).
-- **Human approval** — separate secret and route (`/__admin/approve`), single-use signed links
-  sent to Joe. The agent cannot approve its own permanence.
+- **Permanence is an agent-behaviour rule, not a server-enforced approval.** There is no
+  approval route, token or table: `make_site_permanent` simply sets the flag. Its description
+  requires the agent to state the site URL and get the user's explicit confirmation first.
 - **MCP IAM role** — S3 objects under `sites/*`, the metadata table, the KVS, Lambda invoke for
   the sweep if needed, its own log group. No Route 53, no ACM, no CloudFront distribution
   mutation, no IAM, no wildcard resources.
@@ -201,7 +200,9 @@ additions in place, and `heywegner.com` resolves publicly to its Route 53 name s
    bootstrap ordering in §3). No KMS key: OAuth tokens are opaque and validated by DynamoDB
    lookup.
 3. Edge routing function: host validation, reserved-slug rejection, KVS lookup, uri rewrite to
-   `/sites/<slug>/…`, apex/default-host rejection, 404 handling (incl. per-site `404.html`).
+   `/sites/<slug>/…`, apex/default-host rejection, and a `/__gate*` host-check function so the
+   gate page only answers on real site hosts. Missing objects become a plain 404 from the
+   distribution (no per-site `404.html`).
 4. MCP server: tools in §4, OAuth scopes, quotas, safe errors, no content/secret logging.
 5. KVS + metadata sync on every mutation.
 6. Spikes/verification (blocking):
@@ -217,23 +218,26 @@ additions in place, and `heywegner.com` resolves publicly to its Route 53 name s
 update and delete a static site over `https://<slug>.sites.heywegner.com`, and the bypass spikes
 pass.
 
-### M3 — Access codes, expiry and permanence approval
+### M3 — Access codes, expiry and permanence
 
 1. Gate Lambda + form + cookie: scrypt verification, per-site token, rotation on code change,
-   throttling, safe failures; edge function enforcement with redirect.
+   safe failures; edge function enforcement with redirect; codes are at least 8 characters; the
+   gate has its own throttled API Gateway (1 rps / burst 2) so it cannot starve `/mcp`.
 2. Expiry: `expires_at = last_activity + 14d` maintained on every successful mutation; permanent
    sites exempt; `list_sites`/`get_site` expose `expires_at` and days remaining.
 3. Daily sweep Lambda + EventBridge Scheduler: idempotent delete of S3 prefix, KVS entry,
-   metadata, compute bundle; partial-failure retry; safe logs; verify no orphaned resources.
-4. Approval flow: `request_permanent` creates a pending request; single-use signed link sent to
-   Joe via Open WebUI; `/__admin/approve` records approver, timestamp, reason; 7-day expiry;
-   `get_approval` reports state.
-5. Negative tests: agent cannot self-approve; gated assets 403 without the cookie; expired sites
-   are fully gone; permanent sites survive the sweep; code change invalidates old cookies;
-   no secret content in logs.
+   metadata and compute bundle, plus pruning of expired OAuth records; safe logs; verify no
+   orphaned resources.
+4. Permanence: `make_site_permanent({ slug })` marks a site permanent after the agent has asked
+   the user for explicit confirmation (the tool description enforces the instruction; there is
+   no separate approval workflow). Permanence records `permanent_at` and cannot be undone
+   through MCP.
+5. Negative tests: gated assets 403/302 without the cookie; expired sites are fully gone;
+   permanent sites survive the sweep; code change invalidates old cookies; no secret content
+   in logs.
 
 *Exit criteria:* an access-coded site blocks unauthenticated access at the edge; an expired test
-site disappears completely after a sweep; an approved site survives.
+site disappears completely after a sweep; a permanent site survives.
 
 ### M4 — Optional compute
 
@@ -253,9 +257,9 @@ static-only site pays no compute cost.
 1. Register the MCP server with the agent platforms in use (Open WebUI tool server and/or Codex
    MCP config) using OAuth or the device-code flow; no credentials in repos or shells.
 2. End-to-end smoke test per agent: create → put files → set access code → verify gate →
-   request permanent → (Joe approves) → delete.
-3. Operator runbook in `docs/`: bootstrap order, deploy, revoke/rotate OAuth tokens, approve
-   permanence, manual delete, verify sweep, check costs.
+   make permanent (after explicit user confirmation) → delete.
+3. Operator runbook in `docs/`: bootstrap order, deploy, revoke/rotate OAuth tokens, manual
+   delete, verify sweep, check costs.
 4. Cost check: confirm spend fits the free/low tier (one distribution, KVS, S3, Lambda,
    on-demand DynamoDB, ACM free, `sites.heywegner.com` zone ~$0.50/month — expect roughly
    $0.50–1/month total; no KMS key).
@@ -294,7 +298,7 @@ test`, `terraform validate`, mocked `terraform test`).
   and the sites stack are both ready. Applies are not needed mid-way and do not block work on
   the next milestone.
 - Nothing in the app is deployed until that end apply; afterwards the live spikes, the
-  `/__admin/approve` operator route and the Open WebUI notification follow.
+  live spikes follow.
 
 ## 9. family-paas asks — tenant namespaces under `heywegner.com` (issue #2, PR #3)
 

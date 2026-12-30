@@ -4,14 +4,14 @@
 - [x] Slug, path and MIME validation with reserved names and quotas.
 - [x] Access-code hashing (scrypt), gate token and cookie helpers.
 - [x] Site store: in-memory + DynamoDB (single table: SITE, AUTH_CODE, ACCESS_TOKEN,
-      REFRESH_TOKEN, DEVICE_CODE, DEVICE_USER, APPROVAL).
+      REFRESH_TOKEN, DEVICE_CODE, DEVICE_USER).
 - [x] Object store: in-memory + S3; byte/file accounting across overwrites.
 - [x] KVS payload builder + CloudFront KVS writer (ETag retry).
 - [x] Viewer-request edge routing function + Node simulator harness + tests.
 - [x] Site service: create, put_files, delete_files, set_access_code, get/list/delete,
-      expiry-resets-on-update, sweep, permanent approval request/decision.
+      expiry-resets-on-update, sweep, permanence (`make_site_permanent`).
 - [x] OAuth 2.1 AS: metadata, authorize form, PKCE code exchange, refresh rotation, revoke,
-      device authorization + approval page; opaque tokens stored hashed.
+      device authorization + device approval page; opaque tokens stored hashed.
 - [x] MCP server: initialize/ping/tools/list/tools/call, auth challenge, limits, safe tool
       errors, 9 tools.
 - [x] Gate handler (`/__gate` GET form, POST verify, cookie, limits).
@@ -36,26 +36,28 @@
       routing via `updateRequestOrigin()`, direct S3 URL inaccessible, scheduler invokes the
       sweep alias.
 
-# Tasks — M3 (access codes, expiry, permanence approval)
+# Tasks — M3 (access codes, expiry, permanence)
 
 - [x] Gate Lambda + form + cookie: scrypt verification, per-site token, rotation on code change,
-      edge enforcement with redirect (built in M2; throttled by the API stage limits).
+      edge enforcement with redirect; minimum code length 8; separate gate API Gateway with its
+      own 1 rps / burst 2 throttle so gate traffic cannot starve `/mcp` and the OAuth routes.
 - [x] Expiry: `expires_at = last activity + 14d` on every successful mutation; permanent sites
-      exempt; `list_sites`/`get_site` expose `expires_at` and `days_remaining` (M2).
-- [x] Daily sweep + EventBridge Scheduler: idempotent delete of S3 prefix, KVS entry, metadata,
-      approvals; now also prunes expired OAuth auth codes / access+refresh tokens / device-flow
-      records (`deleted_records` in the sweep result) since the table has no DDB TTL.
-- [x] Approval flow server side: `request_permanent` stores a pending request keyed by
-      `sha256(token)` (7-day expiry); the token never reaches the agent; `get_approval` reports
-      state (`reason` included).
-- [x] Operator route `/__admin/approve` (GET confirm page, POST approve/deny) on the MCP host:
-      shows the site + agent reason (HTML-escaped), records approver and timestamp, single-use,
-      no-store/no-referrer headers, generic error pages.
-- [x] Notification delivery: one JSON POST to `APPROVAL_WEBHOOK_URL` (optional bearer
-      `APPROVAL_WEBHOOK_TOKEN`) with title, preview, link; bounded timeout; failures logged as
-      `approval_notify_failed` with no token or details. Without a URL the request is recorded
-      and logged as `approval_request_no_channel`.
-- [x] Tests: admin route (approve/deny/replay/expiry/limits/XSS escaping), notifier (payload,
-      headers, errors), sweep record pruning. 40 tests total, green offline.
-- [ ] Wire the webhook receiver on the Open WebUI side (PWA push) — operator integration after
-      the end apply.
+      exempt; `list_sites`/`get_site` expose `expires_at` and `days_remaining`.
+- [x] Daily sweep + EventBridge Scheduler: idempotent delete of S3 prefix, KVS entry, metadata;
+      prunes expired OAuth auth codes / access+refresh tokens / device-flow records
+      (`deleted_records` in the sweep result) since the table has no DDB TTL.
+- [x] Permanence: `make_site_permanent({ slug })` MCP tool; sets `permanent_at`; the tool
+      description requires the agent to state the site URL and get the user's explicit
+      confirmation before calling it. No approval route, token, table or webhook.
+- [x] Review follow-ups: upload limits are actually reachable (2 MiB file / 2 MiB decoded per
+      call / 3 MiB JSON body, covered by a 2 MiB upload test); auth codes and refresh tokens are
+      verified before consumption and redeemed with an atomic `take`; `put_files` cleans up
+      written objects when the record update loses the site, `delete_files` updates the record
+      before deleting objects; `terraform/.terraform.lock.hcl` is committed (3 platforms); dead
+      `module_ref` local removed.
+- [x] Tests: 33 total, green offline (typecheck, lint, build, terraform validate/test/fmt).
+- [ ] Apply the sites stack — **saved for the end**, together with the family-paas changes
+      (M1) in one operator session. No apply has been run yet.
+- [ ] Live spikes after that apply: two-site cache isolation, default host rejection, mcp host
+      routing via `updateRequestOrigin()`, direct S3 URL inaccessible, scheduler invokes the
+      sweep alias, gate round trip (redirect/cookie/rotation), OAuth end-to-end.

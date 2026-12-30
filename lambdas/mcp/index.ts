@@ -2,7 +2,6 @@ import type { APIGatewayProxyHandlerV2, APIGatewayProxyStructuredResultV2 } from
 import { createAuthenticator } from "../../src/auth.js";
 import { createHttpHandler, type HttpConfig } from "../../src/http.js";
 import { CloudFrontKvsWriter } from "../../src/kvs-cloudfront.js";
-import { createApprovalNotifier } from "../../src/notify.js";
 import { S3ObjectStore } from "../../src/objects.js";
 import { DynamoStore } from "../../src/store.js";
 
@@ -44,38 +43,9 @@ function build(): HttpConfig {
   });
   const allowedOrigins = jsonList("ALLOWED_ORIGINS", true);
   const passwordHash = required("OAUTH_PASSWORD_HASH");
-  const approver = allowedSubjects[0];
-
-  // Permanent-site requests are delivered to the operator's notification
-  // webhook (Open WebUI / PWA push receiver). Without a URL the request is
-  // still recorded; only delivery is skipped.
-  const webhookUrl = (process.env.APPROVAL_WEBHOOK_URL ?? "").trim();
-  const webhookToken = process.env.APPROVAL_WEBHOOK_TOKEN ?? "";
-  let onPermanentRequested: HttpConfig["mcp"]["onPermanentRequested"];
-  if (webhookUrl) {
-    if (!webhookUrl.startsWith("https://")) throw new Error("APPROVAL_WEBHOOK_URL must be HTTPS");
-    const notify = createApprovalNotifier({
-      webhookUrl,
-      ...(webhookToken ? { webhookToken } : {}),
-      issuer,
-    });
-    onPermanentRequested = async (request) => {
-      try {
-        await notify(request);
-      } catch {
-        console.error(JSON.stringify({ event: "approval_notify_failed" }));
-      }
-    };
-  } else {
-    onPermanentRequested = async () => {
-      console.error(JSON.stringify({ event: "approval_request_no_channel" }));
-    };
-  }
-
   return {
     issuer,
     resource,
-    approver,
     oauth: {
       issuer,
       resource,
@@ -90,7 +60,6 @@ function build(): HttpConfig {
       allowedOrigins,
       deps,
       authenticate: createAuthenticator(store, { allowedSubjects }),
-      onPermanentRequested,
       log: (entry) => console.error(JSON.stringify(entry)),
     },
   };

@@ -3,14 +3,11 @@ import assert from "node:assert/strict";
 import { validateAccessCode, verifyAccessCode } from "../src/access.js";
 import {
   createSite,
-  decidePermanent,
   deleteFiles,
   deleteSite,
-  getApproval,
   getSite,
-  listSites,
+  makePermanent,
   putFiles,
-  requestPermanent,
   setAccessCode,
   SiteError,
   sweepExpired,
@@ -71,8 +68,8 @@ test("site and file quotas are enforced", async () => {
       putFiles(other.deps, {
         slug: "alpha",
         files: [
-          { path: "a.txt", content_text: "x".repeat(300 * 1024) },
-          { path: "b.txt", content_text: "y".repeat(300 * 1024) },
+          { path: "a.txt", content_text: "x".repeat(1500 * 1024) },
+          { path: "b.txt", content_text: "y".repeat(1500 * 1024) },
         ],
       }),
     ),
@@ -162,11 +159,11 @@ test("delete_files removes objects and updates counters", async () => {
 
 test("access codes hash at rest, update the KVS and can be cleared", async () => {
   const world = makeWorld();
-  await createSite(world.deps, { slug: "alpha", access_code: "letmein" });
+  await createSite(world.deps, { slug: "alpha", access_code: "letmein-code" });
   const record = await world.store.getSite("alpha");
   assert.ok(record?.gate);
   assert.equal(record?.gate?.hash.includes("letmein"), false);
-  assert.equal(verifyAccessCode("letmein", record!.gate!), true);
+  assert.equal(verifyAccessCode("letmein-code", record!.gate!), true);
   assert.equal(verifyAccessCode("wrong", record!.gate!), false);
   const kvs = JSON.parse(world.kvs.entries.get("alpha")!);
   assert.equal(kvs.g, 1);
@@ -181,7 +178,7 @@ test("access codes hash at rest, update the KVS and can be cleared", async () =>
   const site = await getSite(world.deps, "alpha");
   assert.equal(site.access_code_set, false);
 
-  assert.equal(validateAccessCode("abc"), "access code must be 4-128 characters");
+  assert.equal(validateAccessCode("abc"), "access code must be 8-128 characters");
   assert.ok(validateAccessCode("abc\n"));
 });
 
@@ -215,64 +212,46 @@ test("expiry resets on updates and sweep deletes expired sites completely", asyn
   assert.deepEqual(again.deleted_sites, [], "sweep is idempotent");
 });
 
-test("permanent approval requires the human token and exempts from sweep", async () => {
+test("makePermanent exempts a site from the sweep and is idempotent", async () => {
   const world = makeWorld();
   await createSite(world.deps, { slug: "alpha" });
-  const requested = await requestPermanent(world.deps, { slug: "alpha", reason: "keep it" });
-  assert.equal(requested.approval.status, "pending");
-  assert.equal(JSON.stringify(requested.approval).includes(requested.approval_token), false);
-
-  const pending = await getApproval(world.deps, requested.approval.request_id);
-  assert.equal(pending.status, "pending");
-
-  await expectSiteError(
-    decidePermanent(world.deps, { token: "not-a-token", approve: true, approver: "joe" }),
-    "approval_not_found",
-  );
-
-  const approved = await decidePermanent(world.deps, {
-    token: requested.approval_token,
-    approve: true,
-    approver: "joe",
-  });
-  assert.equal(approved.status, "approved");
-  const site = await getSite(world.deps, "alpha");
-  assert.equal(site.permanent, true);
-  assert.equal(site.approved_by, "joe");
-  assert.equal(site.days_remaining, null);
-
-  await expectSiteError(
-    decidePermanent(world.deps, {
-      token: requested.approval_token,
-      approve: true,
-      approver: "joe",
-    }),
-    "approval_decided",
-  );
+  const permanent = await makePermanent(world.deps, "alpha");
+  assert.equal(permanent.permanent, true);
+  assert.equal(permanent.days_remaining, null);
+  assert.ok(permanent.permanent_at);
+  const again = await makePermanent(world.deps, "alpha");
+  assert.equal(again.permanent_at, permanent.permanent_at, "idempotent");
 
   world.advance(60 * DAY);
   assert.equal((await sweepExpired(world.deps)).deleted_sites.length, 0);
   assert.ok(await world.store.getSite("alpha"));
-  assert.deepEqual(await listSites(world.deps), [
-    (await listSites(world.deps))[0],
-  ]);
+  await expectSiteError(makePermanent(world.deps, "missing"), "site_not_found");
   await deleteSite(world.deps, "alpha");
   assert.equal(await world.store.getSite("alpha"), null);
 });
 
-test("expired approval requests cannot be approved", async () => {
+test("a put_files that loses the site record cleans up the objects it wrote", async () => {
   const world = makeWorld();
   await createSite(world.deps, { slug: "alpha" });
-  const requested = await requestPermanent(world.deps, { slug: "alpha", reason: "keep" });
-  world.advance(8 * DAY);
+  const original = world.store.putSite.bind(world.store);
+  world.store.putSite = async () => false;
   await expectSiteError(
-    decidePermanent(world.deps, {
-      token: requested.approval_token,
-      approve: true,
-      approver: "joe",
-    }),
-    "approval_not_found",
+    putFiles(world.deps, { slug: "alpha", files: [{ path: "index.html", content_text: "hi" }] }),
+    "site_not_found",
   );
+  world.store.putSite = original;
+  assert.deepEqual(world.objects.keys("alpha"), [], "no orphaned objects left behind");
+});
+
+test("a delete_files that loses the site record leaves the objects alone", async () => {
+  const world = makeWorld();
+  await createSite(world.deps, { slug: "alpha" });
+  await putFiles(world.deps, { slug: "alpha", files: [{ path: "a.txt", content_text: "aa" }] });
+  const original = world.store.putSite.bind(world.store);
+  world.store.putSite = async () => false;
+  await expectSiteError(deleteFiles(world.deps, { slug: "alpha", paths: ["a.txt"] }), "site_not_found");
+  world.store.putSite = original;
+  assert.deepEqual(world.objects.keys("alpha"), ["sites/alpha/a.txt"]);
 });
 
 test("the sweep prunes expired OAuth records as well as sites", async () => {

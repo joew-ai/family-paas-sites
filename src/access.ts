@@ -8,7 +8,7 @@ const SCRYPT_R = 8;
 const SCRYPT_P = 1;
 const KEY_LEN = 32;
 const SALT_BYTES = 16;
-const MIN_CODE = 4;
+const MIN_CODE = 8;
 const MAX_CODE = 128;
 
 export interface GateSecret {

@@ -8,7 +8,6 @@ dist/
 *.tfbackend
 *.tfplan
 app.config.json
-terraform/.terraform.lock.hcl
 .env*
 !.env.example
 

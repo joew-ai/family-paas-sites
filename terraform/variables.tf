@@ -165,20 +165,14 @@ variable "log_retention_days" {
   default     = 7
 }
 
-variable "approval_webhook_url" {
-  description = "HTTPS endpoint that receives permanent-site approval requests (title, preview, link) for delivery to the operator. Empty records requests without notifying."
-  type        = string
-  default     = ""
-
-  validation {
-    condition     = var.approval_webhook_url == "" || can(regex("^https://[^\\s]+$", var.approval_webhook_url))
-    error_message = "approval_webhook_url must be an HTTPS URL or empty."
-  }
+variable "gate_throttling_rate_limit" {
+  description = "Steady-state requests per second for the gate API's $default stage (separate from the control plane)"
+  type        = number
+  default     = 1
 }
 
-variable "approval_webhook_token" {
-  description = "Optional bearer token sent with approval webhook requests"
-  type        = string
-  default     = ""
-  sensitive   = true
+variable "gate_throttling_burst_limit" {
+  description = "Burst request limit for the gate API's $default stage"
+  type        = number
+  default     = 2
 }

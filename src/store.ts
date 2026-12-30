@@ -18,9 +18,7 @@ export interface SiteRecord {
   updatedAt: string;
   expiresAt: string;
   permanent: boolean;
-  approvedBy?: string;
-  approvedAt?: string;
-  approvalReason?: string;
+  permanentAt?: string;
   gate?: GateSecret;
   compute: boolean;
   fileCount: number;
@@ -34,8 +32,7 @@ export type RecordKind =
   | "ACCESS_TOKEN"
   | "REFRESH_TOKEN"
   | "DEVICE_CODE"
-  | "DEVICE_USER"
-  | "APPROVAL";
+  | "DEVICE_USER";
 
 export interface StoreRecord<T> {
   id: string;
@@ -51,7 +48,7 @@ export interface Store {
   putSite(site: SiteRecord): Promise<boolean>;
   deleteSite(slug: string): Promise<boolean>;
 
-  /** Generic records (OAuth codes/tokens, approvals). */
+  /** Generic records (OAuth codes, device flow, access/refresh tokens). */
   put<T>(
     kind: RecordKind,
     id: string,
@@ -59,6 +56,13 @@ export interface Store {
     opts?: { ifNotExists?: boolean; expiresAt?: number },
   ): Promise<boolean>;
   get<T>(kind: RecordKind, id: string): Promise<T | null>;
+  /**
+   * Atomically reads and deletes a record (DynamoDB DeleteItem with
+   * ReturnValues=ALL_OLD). Returns null when the record is missing or was
+   * already taken by someone else. Used so single-use codes and refresh
+   * tokens can only be redeemed once.
+   */
+  take<T>(kind: RecordKind, id: string): Promise<T | null>;
   delete(kind: RecordKind, id: string): Promise<void>;
   list<T>(kind: RecordKind): Promise<StoreRecord<T>[]>;
   /** IDs in `kind` whose expiresAt has passed and are still physically stored. */
@@ -140,6 +144,12 @@ export class MemoryStore implements Store {
 
   async get<T>(kind: RecordKind, id: string): Promise<T | null> {
     return this.read<T>(kind, id);
+  }
+
+  async take<T>(kind: RecordKind, id: string): Promise<T | null> {
+    const value = this.read<T>(kind, id);
+    this.bucket(kind).delete(id);
+    return value;
   }
 
   async delete(kind: RecordKind, id: string): Promise<void> {
@@ -279,6 +289,23 @@ export class DynamoStore implements Store {
 
   async get<T>(kind: RecordKind, id: string): Promise<T | null> {
     return this.getRaw<T>(kind, id);
+  }
+
+  async take<T>(kind: RecordKind, id: string): Promise<T | null> {
+    try {
+      const result = await this.doc.send(
+        new DeleteCommand({
+          TableName: this.table,
+          Key: { pk: kind, sk: id },
+          ConditionExpression: "attribute_exists(pk)",
+          ReturnValues: "ALL_OLD",
+        }),
+      );
+      return this.decode<T>(result.Attributes as Record<string, unknown> | undefined);
+    } catch (error) {
+      if (isConditionalFailure(error)) return null;
+      throw error;
+    }
   }
 
   private async getRaw<T>(kind: string, id: string): Promise<T | null> {

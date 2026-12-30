@@ -106,11 +106,12 @@ resource "aws_cloudfront_distribution" "sites" {
     origin_access_control_id = aws_cloudfront_origin_access_control.sites.id
   }
 
-  # Control plane and gate. The routing function repoints the mcp host here
-  # with cf.updateRequestOrigin(); /__gate uses the ordered behavior below.
+  # Gate API origin. The control plane is reached through cf.updateRequestOrigin()
+  # (mcp_origin baked into the routing function), while /__gate uses the ordered
+  # behavior below and its own throttled API.
   origin {
-    domain_name = "${module.api.api_id}.execute-api.${var.region}.amazonaws.com"
-    origin_id   = "sites-api"
+    domain_name = "${module.gate_api.api_id}.execute-api.${var.region}.amazonaws.com"
+    origin_id   = "sites-gate"
 
     custom_origin_config {
       http_port              = 80
@@ -154,7 +155,7 @@ resource "aws_cloudfront_distribution" "sites" {
     path_pattern           = "/__gate*"
     allowed_methods        = ["GET", "HEAD", "OPTIONS", "POST"]
     cached_methods         = ["GET", "HEAD"]
-    target_origin_id       = "sites-api"
+    target_origin_id       = "sites-gate"
     viewer_protocol_policy = "redirect-to-https"
     compress               = false
 

@@ -1,5 +1,5 @@
-# Metadata table: sites (SITE#<slug>), OAuth codes/tokens (hashed), device
-# flow, and permanent-site approvals. Single on-demand table, no GSIs, no PITR.
+# Metadata table: sites, OAuth codes/tokens (hashed) and device-flow records.
+# Single on-demand table, no GSIs, no PITR.
 module "table" {
   source = "git::https://github.com/josephwegner/family-paas.git//terraform/modules/dynamodb-table?ref=a59d41e0469d1a1336110fa2d6e46ee07f2eb168"
 
@@ -165,8 +165,6 @@ module "mcp" {
     OAUTH_ALLOWED_REDIRECTS = jsonencode(var.allowed_redirects)
     OAUTH_PASSWORD_HASH     = var.oauth_password_hash
     ALLOWED_ORIGINS         = jsonencode(var.allowed_origins)
-    APPROVAL_WEBHOOK_URL    = var.approval_webhook_url
-    APPROVAL_WEBHOOK_TOKEN  = var.approval_webhook_token
   }
 }
 
@@ -212,7 +210,7 @@ module "sweep" {
 
 locals {
   # Everything the MCP lambda serves: /mcp, OAuth 2.1 endpoints and the device
-  # flow pages. /__gate goes to the gate lambda.
+  # flow pages.
   mcp_route_keys = [
     "ANY /mcp",
     "GET /.well-known/oauth-protected-resource/mcp",
@@ -224,8 +222,6 @@ locals {
     "POST /device_authorization",
     "GET /device",
     "POST /device",
-    "GET /__admin/approve",
-    "POST /__admin/approve",
   ]
   gate_route_keys = ["GET /__gate", "POST /__gate"]
 }
@@ -240,22 +236,34 @@ module "api" {
   cors_allowed_origins   = var.allowed_origins
   enable_access_logging  = false
 
-  routes = concat(
-    [
-      for route in local.mcp_route_keys : {
-        route_key     = route
-        function_arn  = module.mcp.alias_invoke_arn
-        function_name = module.mcp.qualified_arn
-      }
-    ],
-    [
-      for route in local.gate_route_keys : {
-        route_key     = route
-        function_arn  = module.gate.alias_invoke_arn
-        function_name = module.gate.qualified_arn
-      }
-    ],
-  )
+  routes = [
+    for route in local.mcp_route_keys : {
+      route_key     = route
+      function_arn  = module.mcp.alias_invoke_arn
+      function_name = module.mcp.qualified_arn
+    }
+  ]
+}
+
+# The access-code gate gets its own HTTP API and its own (much lower) throttle,
+# so unauthenticated gate traffic can never starve /mcp, OAuth or the device flow.
+module "gate_api" {
+  source = "git::https://github.com/josephwegner/family-paas.git//terraform/modules/api-gateway?ref=a59d41e0469d1a1336110fa2d6e46ee07f2eb168"
+
+  app_name               = "${var.app_name}-gate"
+  environment            = var.environment
+  throttling_rate_limit  = var.gate_throttling_rate_limit
+  throttling_burst_limit = var.gate_throttling_burst_limit
+  cors_allowed_origins   = var.allowed_origins
+  enable_access_logging  = false
+
+  routes = [
+    for route in local.gate_route_keys : {
+      route_key     = route
+      function_arn  = module.gate.alias_invoke_arn
+      function_name = module.gate.qualified_arn
+    }
+  ]
 }
 
 # --- expiry sweep schedule ----------------------------------------------------
@@ -291,7 +299,7 @@ resource "aws_iam_role_policy" "scheduler" {
 
 resource "aws_scheduler_schedule" "sweep" {
   name                         = "${var.app_name}-sweep-${var.environment}"
-  description                  = "Delete expired sites (14-day lifetime) and stale approval/OAuth records"
+  description                  = "Delete expired sites (14-day lifetime) and expired OAuth records"
   schedule_expression          = var.sweep_schedule_expression
   schedule_expression_timezone = var.sweep_schedule_timezone
 

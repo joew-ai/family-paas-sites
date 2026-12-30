@@ -70,40 +70,16 @@ npm run deploy:lambdas  # later code-only updates: update code, publish, advance
 | `OAUTH_ALLOWED_REDIRECTS` | JSON array of exact HTTPS redirect URIs for OAuth clients |
 | `OAUTH_PASSWORD_HASH` | `scrypt$<salt base64url>$<hash base64url>` for the operator login |
 | `ALLOWED_ORIGINS` | JSON array of browser Origins allowed to call `/mcp` (may be `[]`) |
-| `APPROVAL_WEBHOOK_URL` | Optional HTTPS receiver for permanent-site requests (see below) |
-| `APPROVAL_WEBHOOK_TOKEN` | Optional bearer token sent with webhook requests |
 
 `lambdas/gate`: `SITES_TABLE`. `lambdas/sweep`: `SITES_TABLE`, `SITES_BUCKET`, `SITES_KVS_NAME`.
 
-## Permanent-site approval
+## Permanence
 
-1. An agent calls `request_permanent { slug, reason }`. The server stores an approval request
-   (`request_id = sha256(token)`, 7-day expiry) and returns only the public fields — the token
-   never goes to the agent.
-2. If `APPROVAL_WEBHOOK_URL` is set, the MCP lambda POSTs the request to it:
-
-```json
-{
-  "kind": "sites.permanent_request",
-  "title": "Site \"<slug>\" wants to be permanent",
-  "body": "\"<reason>\" — decide by <date> or it stays auto-expiring.",
-  "link": "https://mcp.sites.heywegner.com/__admin/approve?token=<token>",
-  "request_id": "<sha256 hex>",
-  "slug": "<slug>",
-  "url": "https://<slug>.sites.heywegner.com/",
-  "requested_at": "<iso>",
-  "expires_at": "<iso>"
-}
-```
-
-   Delivery (Open WebUI / PWA push) is the receiver's business; the service only does this one
-   POST, so the receiving side can change freely. With no URL the request is still recorded and
-   the lambda logs `approval_request_no_channel`.
-3. The operator opens the link: `GET /__admin/approve?token=…` shows the site, the agent's
-   reason (HTML-escaped), and Approve / Deny buttons. `POST` records the decision, the approver
-   and the timestamp; approved sites are exempt from the expiry sweep, denied sites keep their
-   14-day expiry. Links are single-use and stop working after 7 days or once decided.
-   The route is on the MCP host only; agents have no path to it (they cannot read the token).
+There is no approval workflow or approval credential. `make_site_permanent({ slug })` sets
+`permanent_at` and exempts the site from the 14-day sweep; its tool description requires the
+agent to state the site URL and get the user's explicit confirmation in the conversation
+before calling it. Permanence cannot be undone through MCP (use `delete_site` to remove the
+site).
 
 Generate a password hash for `OAUTH_PASSWORD_HASH`:
 
@@ -113,9 +89,8 @@ npx tsx -e 'import("./src/oauth.js").then(m => console.log(m.hashPassword("your-
 
 ## Status
 
-M2 (control plane + Terraform) and M3 (gate, expiry sweep + OAuth pruning, permanent-site
-approval route and notification webhook) are written and validated offline (40 tests, typecheck,
-lint, build, `terraform validate`, mocked `terraform test`). No apply has been run — applies are
-saved for the end. Remaining after that apply: live spikes, wiring the approval webhook
-receiver to the Open WebUI / PWA push path, and M4 compute if wanted. See
+M2 (control plane + Terraform) and M3 (gate, expiry sweep + OAuth pruning, `make_site_permanent`)
+are written and validated offline (33 tests, typecheck, lint, build, `terraform validate`,
+mocked `terraform test`). No apply has been run — applies are saved for the end. Remaining
+after that apply: live spikes and (optionally) M4 compute. See
 `openspec/changes/add-sites-service/tasks.md`.

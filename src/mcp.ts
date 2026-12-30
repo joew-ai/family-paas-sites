@@ -5,17 +5,18 @@ import {
   createSite,
   deleteFiles,
   deleteSite,
-  getApproval,
   getSite,
   listSites,
+  makePermanent,
   putFiles,
-  requestPermanent,
   setAccessCode,
   SiteError,
   type SiteDeps,
 } from "./sites.js";
 
-export const MAX_REQUEST_BYTES = 512 * 1024;
+// Large enough for the advertised 2 MiB decoded upload once base64 inflation
+// (4/3) and JSON overhead are included. API Gateway HTTP API accepts 10 MB.
+export const MAX_REQUEST_BYTES = 3 * 1024 * 1024;
 const PROTOCOL_VERSIONS = ["2025-06-18", "2025-03-26"];
 const SERVER_NAME = "family-paas-sites";
 const SERVER_VERSION = "0.1.0";
@@ -26,8 +27,6 @@ export interface McpConfig {
   allowedOrigins: string[];
   deps: SiteDeps;
   authenticate: (token: string) => Promise<AuthContext>;
-  /** Called when an agent requests permanence; the token goes to the human, never the agent. */
-  onPermanentRequested?: (request: Awaited<ReturnType<typeof requestPermanent>>) => Promise<void>;
   log?: (entry: Record<string, string | number>) => void;
 }
 
@@ -61,7 +60,7 @@ function tool<S extends z.ZodType>(t: {
 }
 
 const EXPIRY_NOTE =
-  "Sites expire 14 days after creation or their last update (any successful upload, file delete, or access-code change resets the window). A site can only be made permanent through a separate human approval.";
+  "Sites expire 14 days after creation or their last update (any successful upload, file delete, or access-code change resets the window). A site stays forever only after make_site_permanent is called with the user's explicit confirmation.";
 
 export const TOOLS: Tool[] = [
   tool({
@@ -90,7 +89,7 @@ export const TOOLS: Tool[] = [
     description:
       "Upload or overwrite one or more files in a site. Each file needs a relative path (no leading '/', no '..', no '//', no segment starting with '__') and exactly one of content_text or content_base64. " +
       "content_type is inferred from the path extension when omitted. Files are served with Cache-Control: no-cache (ETag revalidation) unless immutable=true is set for content-addressed assets. " +
-      "Decoded payload per call is limited to 512 KiB, 50 files per call, 2 MB per file. " +
+      "Each file is limited to 2 MiB, the decoded payload per call to 2 MiB (base64 inflates by a third) and 50 files. " +
       EXPIRY_NOTE,
     schema: z.object({
       slug: z.string(),
@@ -133,7 +132,7 @@ export const TOOLS: Tool[] = [
   tool({
     name: "set_access_code",
     description:
-      "Set or remove the access code for a site. Pass a code (4-128 characters) to require visitors to enter it before viewing the site; pass null to make the site public again. " +
+      "Set or remove the access code for a site. Pass a code (8-128 characters) to require visitors to enter it before viewing the site; pass null to make the site public again. " +
       "Changing the code immediately invalidates existing gate cookies. " +
       EXPIRY_NOTE,
     schema: z.object({ slug: z.string(), code: z.string().nullable() }),
@@ -163,29 +162,14 @@ export const TOOLS: Tool[] = [
     handler: (input, { deps }) => deleteSite(deps, input.slug),
   }),
   tool({
-    name: "request_permanent",
+    name: "make_site_permanent",
     description:
-      "Ask the human owner to make a site permanent (exempt from the 14-day expiry). Returns a pending approval request; the owner decides separately and the agent cannot approve its own request.",
-    schema: z.object({ slug: z.string(), reason: z.string() }),
-    annotations: { destructiveHint: false, idempotentHint: false },
-    handler: async (input, { deps, config }) => {
-      const result = await requestPermanent(deps, { slug: input.slug, reason: input.reason });
-      if (config.onPermanentRequested) {
-        try {
-          await config.onPermanentRequested(result);
-        } catch {
-          // Notification failure must not hide the created request.
-        }
-      }
-      return result.approval;
-    },
-  }),
-  tool({
-    name: "get_approval",
-    description: "Check the status of a permanent-site approval request.",
-    schema: z.object({ request_id: z.string() }),
-    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true },
-    handler: (input, { deps }) => getApproval(deps, input.request_id),
+      "Mark a site as permanent so the 14-day expiry sweep never deletes it. " +
+      "IMPORTANT: only call this tool after the user has explicitly confirmed in this conversation that this specific site should be permanent — state the site's URL and ask first, and never infer or assume approval. " +
+      "Permanence cannot be undone through the MCP tools (the site still has to be deleted explicitly with delete_site).",
+    schema: z.object({ slug: z.string() }),
+    annotations: { destructiveHint: false, idempotentHint: true },
+    handler: (input, { deps }) => makePermanent(deps, input.slug),
   }),
 ];
 

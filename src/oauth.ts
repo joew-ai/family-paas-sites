@@ -380,10 +380,14 @@ export async function handleToken(
     const redirectUri = params.get("redirect_uri") ?? "";
     if (code.length < 1 || code.length > 512) return oauthError(400, "invalid_request", "code required");
     const key = sha256Hex(code);
+    // Validate before consuming so a bad redirect/client/verifier does not burn a
+    // valid code; take() then redeems it atomically so only one caller can win.
     const record = await config.store.get<AuthCodeRecord>("AUTH_CODE", key);
-    await config.store.delete("AUTH_CODE", key);
     if (!record) return oauthError(400, "invalid_grant", "invalid or expired code");
-    if (record.expiresAt <= nowSeconds(config)) return oauthError(400, "invalid_grant", "code expired");
+    if (record.expiresAt <= nowSeconds(config)) {
+      await config.store.delete("AUTH_CODE", key);
+      return oauthError(400, "invalid_grant", "code expired");
+    }
     if (record.clientId !== clientId) return oauthError(400, "invalid_grant", "client mismatch");
     if (record.redirectUri !== redirectUri) return oauthError(400, "invalid_grant", "redirect mismatch");
     if (!VERIFIER_RE.test(verifier)) return oauthError(400, "invalid_grant", "invalid verifier");
@@ -392,6 +396,9 @@ export async function handleToken(
     }
     if (!config.allowedSubjects.includes(record.subject)) {
       return oauthError(400, "invalid_grant", "subject not allowed");
+    }
+    if (!(await config.store.take<AuthCodeRecord>("AUTH_CODE", key))) {
+      return oauthError(400, "invalid_grant", "invalid or expired code");
     }
     return jsonResult(200, await issueTokens(config, record.subject, record.clientId, record.scope));
   }
@@ -403,12 +410,18 @@ export async function handleToken(
     }
     const key = sha256Hex(refresh);
     const record = await config.store.get<TokenRecord>("REFRESH_TOKEN", key);
-    await config.store.delete("REFRESH_TOKEN", key);
     if (!record) return oauthError(400, "invalid_grant", "invalid refresh token");
-    if (record.expiresAt <= nowSeconds(config)) return oauthError(400, "invalid_grant", "refresh expired");
+    if (record.expiresAt <= nowSeconds(config)) {
+      await config.store.delete("REFRESH_TOKEN", key);
+      return oauthError(400, "invalid_grant", "refresh expired");
+    }
     if (clientId && record.clientId !== clientId) return oauthError(400, "invalid_grant", "client mismatch");
     if (!config.allowedSubjects.includes(record.subject)) {
       return oauthError(400, "invalid_grant", "subject not allowed");
+    }
+    // Rotation is a conditional delete: a concurrent refresh with the same token loses.
+    if (!(await config.store.take<TokenRecord>("REFRESH_TOKEN", key))) {
+      return oauthError(400, "invalid_grant", "invalid refresh token");
     }
     return jsonResult(200, await issueTokens(config, record.subject, record.clientId, record.scope));
   }
@@ -428,10 +441,12 @@ export async function handleToken(
       return oauthError(400, "authorization_pending", "waiting for approval");
     }
     if (record.status === "denied") {
-      await config.store.delete("DEVICE_CODE", key);
+      await config.store.take("DEVICE_CODE", key);
       return oauthError(400, "access_denied", "access denied");
     }
-    await config.store.delete("DEVICE_CODE", key);
+    if (!(await config.store.take<DeviceCodeRecord>("DEVICE_CODE", key))) {
+      return oauthError(400, "expired_token", "device code expired or unknown");
+    }
     await config.store.delete("DEVICE_USER", record.userCode);
     const subject = record.subject ?? config.allowedSubjects[0];
     if (!subject || !config.allowedSubjects.includes(subject)) {

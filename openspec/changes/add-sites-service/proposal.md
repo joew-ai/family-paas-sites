@@ -1,7 +1,8 @@
 ## Why
 
 Agents should be able to publish tiny throwaway sites under `*.sites.heywegner.com` without
-AWS credentials, with a 14-day lifetime that only a human can make permanent. The design
+AWS credentials, with a 14-day lifetime that the user can make permanent after explicitly
+confirming with the agent. The design
 decisions and milestones live in `docs/define.md`; this change tracks the build.
 
 ## What Changes
@@ -13,7 +14,8 @@ decisions and milestones live in `docs/define.md`; this change tracks the build.
   checked against a CloudFront KeyValueStore) plus a small gate page; content stays private in
   S3 behind OAC.
 - 14-day lifetime from creation or last update; a daily sweep deletes expired sites completely.
-  Permanent status requires a separate human-held approval token.
+  Permanent status is set by the `make_site_permanent` MCP tool after explicit user
+  confirmation; no separate approval workflow.
 - No KMS signing key, no CloudFront invalidations, no per-site DNS/cert/distribution.
 
 ## Impact
