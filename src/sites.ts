@@ -68,6 +68,7 @@ export interface PublicSite {
   file_count: number;
   byte_count: number;
   permanent_at?: string;
+  permanent_reason?: string;
 }
 
 export function publicSite(site: SiteRecord, now: Date): PublicSite {
@@ -89,6 +90,7 @@ export function publicSite(site: SiteRecord, now: Date): PublicSite {
     file_count: site.fileCount,
     byte_count: site.byteCount,
     ...(site.permanentAt ? { permanent_at: site.permanentAt } : {}),
+    ...(site.permanentReason ? { permanent_reason: site.permanentReason } : {}),
   };
 }
 
@@ -268,10 +270,16 @@ export async function putFiles(
   }
 
   const writtenKeys: string[] = [];
-  for (const file of prepared) {
-    const key = siteObjectKey(site.slug, file.path);
-    await deps.objects.putObject(key, file.body, file.contentType, file.cacheControl);
-    writtenKeys.push(key);
+  try {
+    for (const file of prepared) {
+      const key = siteObjectKey(site.slug, file.path);
+      await deps.objects.putObject(key, file.body, file.contentType, file.cacheControl);
+      writtenKeys.push(key);
+    }
+  } catch (error) {
+    // A partial upload must not leave objects under a live site's prefix.
+    await deps.objects.deleteObjects(writtenKeys).catch(() => {});
+    throw error;
   }
 
   const now = nowOf(deps);
@@ -322,8 +330,10 @@ export async function deleteFiles(
     keys.push(siteObjectKey(site.slug, path));
   }
   // Update the record first: if the site was deleted concurrently, nothing is
-  // removed from storage. (If the object delete then fails, the record already
-  // omits the files and the sweep removes the whole prefix eventually.)
+  // removed from storage. If deleteObjects then fails, get_site no longer lists
+  // the files while the objects remain served until the call is retried - keys
+  // are re-sent even for paths already absent from `files`, so a retry heals
+  // it (it reports files_deleted: 0) - or the site expires / is deleted.
   site.files = files;
   touch(site, nowOf(deps));
   if (!(await deps.store.putSite(site))) {
@@ -389,14 +399,34 @@ export async function deleteSite(
  * Marks a site as permanent so the daily expiry sweep never removes it.
  * There is no server-side approval workflow: the MCP tool description makes
  * the agent ask the user for explicit confirmation before calling this.
+ * `maxPermanentSites` is a cheap backstop for a looping agent.
  */
-export async function makePermanent(deps: SiteDeps, slug: string): Promise<PublicSite> {
+export async function makePermanent(
+  deps: SiteDeps,
+  slug: string,
+  reason?: string,
+): Promise<PublicSite> {
   const site = await requireSite(deps, slug);
   const now = nowOf(deps);
+  let permanentReason: string | undefined;
+  if (reason !== undefined) {
+    permanentReason = String(reason).trim();
+    if (permanentReason.length < 1 || permanentReason.length > 300) {
+      throw new SiteError("invalid_reason", "Provide a reason between 1 and 300 characters.");
+    }
+  }
   if (!site.permanent) {
+    const permanentCount = (await deps.store.listSites()).filter((s) => s.permanent).length;
+    if (permanentCount >= LIMITS.maxPermanentSites) {
+      throw new SiteError(
+        "quota_permanent_sites",
+        `Permanent site limit reached (${LIMITS.maxPermanentSites}). Delete a permanent site first.`,
+      );
+    }
     site.permanent = true;
     site.permanentAt = now.toISOString();
   }
+  if (permanentReason !== undefined) site.permanentReason = permanentReason;
   site.updatedAt = now.toISOString();
   if (!(await deps.store.putSite(site))) {
     throw new SiteError("site_not_found", `Site "${site.slug}" was deleted during the update.`);

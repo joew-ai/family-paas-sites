@@ -20,6 +20,8 @@ export const LIMITS = {
   maxCallBytes: 2 * 1024 * 1024,
   maxFilesPerCall: 50,
   lifetimeDays: 14,
+  /** Backstop for a looping agent: at most this many sites may be permanent. */
+  maxPermanentSites: 10,
 } as const;
 
 export function validateSlug(value: unknown): string | null {

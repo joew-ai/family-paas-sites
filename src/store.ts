@@ -19,6 +19,7 @@ export interface SiteRecord {
   expiresAt: string;
   permanent: boolean;
   permanentAt?: string;
+  permanentReason?: string;
   gate?: GateSecret;
   compute: boolean;
   fileCount: number;
@@ -64,7 +65,6 @@ export interface Store {
    */
   take<T>(kind: RecordKind, id: string): Promise<T | null>;
   delete(kind: RecordKind, id: string): Promise<void>;
-  list<T>(kind: RecordKind): Promise<StoreRecord<T>[]>;
   /** IDs in `kind` whose expiresAt has passed and are still physically stored. */
   listExpired(kind: RecordKind): Promise<string[]>;
 }
@@ -154,15 +154,6 @@ export class MemoryStore implements Store {
 
   async delete(kind: RecordKind, id: string): Promise<void> {
     this.bucket(kind).delete(id);
-  }
-
-  async list<T>(kind: RecordKind): Promise<StoreRecord<T>[]> {
-    const out: StoreRecord<T>[] = [];
-    for (const id of [...this.bucket(kind).keys()]) {
-      const value = this.read<T>(kind, id);
-      if (value !== null) out.push({ id, value });
-    }
-    return out;
   }
 
   async listExpired(kind: RecordKind): Promise<string[]> {
@@ -321,10 +312,6 @@ export class DynamoStore implements Store {
 
   private async deleteRaw(kind: string, id: string): Promise<void> {
     await this.doc.send(new DeleteCommand({ TableName: this.table, Key: { pk: kind, sk: id } }));
-  }
-
-  list<T>(kind: RecordKind): Promise<StoreRecord<T>[]> {
-    return this.queryKind<T>(kind);
   }
 
   async listExpired(kind: RecordKind): Promise<string[]> {

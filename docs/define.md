@@ -2,7 +2,7 @@
 
 **Status:** Decisions resolved (2026-12-30). M0 done; M1 (family-paas) is with Joe in parallel; M2
 (control plane + Terraform) and M3 (gate, expiry sweep + OAuth pruning, `make_site_permanent`
-tool) are written and validated offline (33 tests, typecheck, lint, build, `terraform validate`,
+tool) are written and validated offline (35 tests, typecheck, lint, build, `terraform validate`,
 mocked `terraform test`). **Terraform applies are saved for the end** — nothing has been applied;
 live spikes follow the final apply session. See `openspec/changes/add-sites-service/tasks.md`.
 **Platform issue:** [josephwegner/family-paas#2](https://github.com/josephwegner/family-paas/issues/2) and
@@ -83,7 +83,7 @@ Mechanics and why:
 | `mcp` host | `updateRequestOrigin()` from the routing function | One distribution, wildcard cert covers `mcp.sites…`. Verify OAC/origin-type handling in a spike; fallback is a separate API Gateway custom domain. |
 | Origin privacy | Private bucket + OAC | Only this distribution can read objects; no direct S3 URLs. |
 | Updates | `Cache-Control: no-cache` + ETag revalidation; optional `immutable` for hashed assets | Overwrites are visible immediately without CloudFront invalidations; no `cloudfront:CreateInvalidation` in the MCP role. Deletes are enforced at the edge via the KVS. |
-| Access code | `POST /__gate` verifies a scrypt hash → sets HttpOnly/Secure cookie with a per-site random gate token; edge function compares to KVS | Real server-side check; no crypto in the 1 ms / 10 KB CF Function runtime. Codes are at least 8 characters. `/__gate` has its own API Gateway with a separate 1 rps throttle so gate guesses cannot starve the control plane; changing the code rotates the token. |
+| Access code | `POST /__gate` verifies a scrypt hash → sets HttpOnly/Secure cookie with a per-site random gate token; edge function compares to KVS | Real server-side check; no crypto in the 1 ms / 10 KB CF Function runtime. Codes are at least 8 characters. `/__gate` has its own API Gateway with a separate 2 rps / burst 5 throttle so gate guesses cannot starve the control plane; changing the code rotates the token. |
 | Compute (M4) | Shared runtime Lambda + Function URL origin, per-site bundles in S3 | One execution role for all sites; deleting a site deletes an object. Only read-only S3 access for bundles, no data storage. |
 | Expiry | Daily sweep Lambda, not DynamoDB TTL | TTL is delayed and only deletes the item; the sweep removes every resource and is idempotent. Worst-case lifetime is 14 days + 24 h. |
 | Permanence | MCP tool `make_site_permanent({ slug })` | There is no server-side approval workflow or credential: the tool description requires the agent to ask the user for explicit confirmation (stating the site URL) before calling it. Permanence sets `permanent_at` and exempts the site from the sweep. |
@@ -114,7 +114,7 @@ Stateless Streamable HTTP, JSON responses, request body cap 3 MiB (fits a 2 MiB 
 - `put_files({ slug, files:[{ path, content_text | content_base64, content_type?, immutable? }] })`
 - `delete_files({ slug, paths })`, `set_access_code({ slug, code | null })`
 - `get_site({ slug })`, `list_sites()`, `delete_site({ slug })`
-- `make_site_permanent({ slug })` — only after the user explicitly confirms in the conversation
+- `make_site_permanent({ slug, reason? })` — only after the user explicitly confirms in the conversation; flagged `destructiveHint: true`; sets `permanent_at` and optional `permanent_reason`, capped at 10 permanent sites
 
 Tool descriptions must state plainly that an access code is a simple gate, not identity, and
 that public sites are discoverable via DNS, Certificate Transparency and crawlers.
@@ -222,16 +222,18 @@ pass.
 
 1. Gate Lambda + form + cookie: scrypt verification, per-site token, rotation on code change,
    safe failures; edge function enforcement with redirect; codes are at least 8 characters; the
-   gate has its own throttled API Gateway (1 rps / burst 2) so it cannot starve `/mcp`.
+   gate has its own throttled API Gateway (2 rps / burst 5; 429s are never cached) so it cannot
+   starve `/mcp`.
 2. Expiry: `expires_at = last_activity + 14d` maintained on every successful mutation; permanent
    sites exempt; `list_sites`/`get_site` expose `expires_at` and days remaining.
 3. Daily sweep Lambda + EventBridge Scheduler: idempotent delete of S3 prefix, KVS entry,
    metadata and compute bundle, plus pruning of expired OAuth records; safe logs; verify no
    orphaned resources.
-4. Permanence: `make_site_permanent({ slug })` marks a site permanent after the agent has asked
-   the user for explicit confirmation (the tool description enforces the instruction; there is
-   no separate approval workflow). Permanence records `permanent_at` and cannot be undone
-   through MCP.
+4. Permanence: `make_site_permanent({ slug, reason? })` marks a site permanent after the agent
+   has asked the user for explicit confirmation (the tool description enforces the instruction;
+   there is no separate approval workflow). Permanence records `permanent_at` and the optional
+   `permanent_reason`, is flagged `destructiveHint: true` for annotation-aware clients, is capped
+   at 10 permanent sites, and cannot be undone through MCP.
 5. Negative tests: gated assets 403/302 without the cookie; expired sites are fully gone;
    permanent sites survive the sweep; code change invalidates old cookies; no secret content
    in logs.

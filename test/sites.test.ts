@@ -215,12 +215,14 @@ test("expiry resets on updates and sweep deletes expired sites completely", asyn
 test("makePermanent exempts a site from the sweep and is idempotent", async () => {
   const world = makeWorld();
   await createSite(world.deps, { slug: "alpha" });
-  const permanent = await makePermanent(world.deps, "alpha");
+  const permanent = await makePermanent(world.deps, "alpha", "family portfolio");
   assert.equal(permanent.permanent, true);
   assert.equal(permanent.days_remaining, null);
   assert.ok(permanent.permanent_at);
+  assert.equal(permanent.permanent_reason, "family portfolio");
   const again = await makePermanent(world.deps, "alpha");
   assert.equal(again.permanent_at, permanent.permanent_at, "idempotent");
+  assert.equal(again.permanent_reason, "family portfolio", "reason kept when omitted");
 
   world.advance(60 * DAY);
   assert.equal((await sweepExpired(world.deps)).deleted_sites.length, 0);
@@ -228,6 +230,28 @@ test("makePermanent exempts a site from the sweep and is idempotent", async () =
   await expectSiteError(makePermanent(world.deps, "missing"), "site_not_found");
   await deleteSite(world.deps, "alpha");
   assert.equal(await world.store.getSite("alpha"), null);
+});
+
+test("a partial put_files failure cleans up the objects already written", async () => {
+  const world = makeWorld();
+  await createSite(world.deps, { slug: "alpha" });
+  const originalPut = world.objects.putObject.bind(world.objects);
+  world.objects.putObject = async (key, body, contentType, cacheControl) => {
+    if (key.endsWith("b.txt")) throw new Error("injected storage failure");
+    return originalPut(key, body, contentType, cacheControl);
+  };
+  await assert.rejects(
+    putFiles(world.deps, {
+      slug: "alpha",
+      files: [
+        { path: "a.txt", content_text: "aa" },
+        { path: "b.txt", content_text: "bb" },
+      ],
+    }),
+    /injected storage failure/,
+  );
+  world.objects.putObject = originalPut;
+  assert.deepEqual(world.objects.keys("alpha"), [], "first object rolled back");
 });
 
 test("a put_files that loses the site record cleans up the objects it wrote", async () => {
@@ -252,6 +276,20 @@ test("a delete_files that loses the site record leaves the objects alone", async
   await expectSiteError(deleteFiles(world.deps, { slug: "alpha", paths: ["a.txt"] }), "site_not_found");
   world.store.putSite = original;
   assert.deepEqual(world.objects.keys("alpha"), ["sites/alpha/a.txt"]);
+});
+
+test("permanent sites are capped as a backstop against a looping agent", async () => {
+  const world = makeWorld();
+  for (let i = 0; i < 11; i += 1) await createSite(world.deps, { slug: `site-${i}` });
+  for (let i = 0; i < 10; i += 1) await makePermanent(world.deps, `site-${i}`);
+  await expectSiteError(makePermanent(world.deps, "site-10"), "quota_permanent_sites");
+  // an already-permanent site stays idempotent even at the cap
+  const again = await makePermanent(world.deps, "site-0");
+  assert.equal(again.permanent, true);
+  // freeing a slot lets another site become permanent
+  await deleteSite(world.deps, "site-0");
+  const promoted = await makePermanent(world.deps, "site-10");
+  assert.equal(promoted.permanent, true);
 });
 
 test("the sweep prunes expired OAuth records as well as sites", async () => {

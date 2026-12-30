@@ -166,13 +166,13 @@ variable "log_retention_days" {
 }
 
 variable "gate_throttling_rate_limit" {
-  description = "Steady-state requests per second for the gate API's $default stage (separate from the control plane)"
+  description = "Steady-state requests per second for the gate API's $default stage (separate from the control plane). 2 rps leaves room for a form GET + POST plus a retry while keeping brute force hopeless against 8+ character codes."
   type        = number
-  default     = 1
+  default     = 2
 }
 
 variable "gate_throttling_burst_limit" {
   description = "Burst request limit for the gate API's $default stage"
   type        = number
-  default     = 2
+  default     = 5
 }

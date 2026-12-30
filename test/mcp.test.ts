@@ -78,6 +78,14 @@ test("initialize, tools/list and protocol checks", async () => {
   );
   const create = tools.find((t) => t.name === "create_site")!;
   assert.ok(create.inputSchema, "tools expose JSON Schema");
+  const permanentTool = tools.find(
+    (t) => t.name === "make_site_permanent",
+  ) as { annotations?: { destructiveHint?: boolean } };
+  assert.equal(
+    permanentTool.annotations?.destructiveHint,
+    true,
+    "permanence is flagged destructive so clients can prompt",
+  );
 
   const notify = await handler(
     mcpEvent(access_token, { jsonrpc: "2.0", method: "notifications/initialized" }),
@@ -134,10 +142,14 @@ test("full site lifecycle through MCP tools", async () => {
   const listed = await callTool(handler, access_token, "list_sites");
   assert.equal((listed.body.result?.structuredContent?.sites as unknown[]).length, 1);
 
-  const permanent = await callTool(handler, access_token, "make_site_permanent", { slug: "demo" });
+  const permanent = await callTool(handler, access_token, "make_site_permanent", {
+    slug: "demo",
+    reason: "keep for the family",
+  });
   assert.equal(permanent.body.result?.isError, false);
   assert.equal(permanent.body.result?.structuredContent?.permanent, true);
   assert.ok(permanent.body.result?.structuredContent?.permanent_at);
+  assert.equal(permanent.body.result?.structuredContent?.permanent_reason, "keep for the family");
 
   const refetched = await callTool(handler, access_token, "get_site", { slug: "demo" });
   assert.equal(refetched.body.result?.structuredContent?.permanent, true);

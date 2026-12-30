@@ -166,10 +166,13 @@ export const TOOLS: Tool[] = [
     description:
       "Mark a site as permanent so the 14-day expiry sweep never deletes it. " +
       "IMPORTANT: only call this tool after the user has explicitly confirmed in this conversation that this specific site should be permanent — state the site's URL and ask first, and never infer or assume approval. " +
-      "Permanence cannot be undone through the MCP tools (the site still has to be deleted explicitly with delete_site).",
-    schema: z.object({ slug: z.string() }),
-    annotations: { destructiveHint: false, idempotentHint: true },
-    handler: (input, { deps }) => makePermanent(deps, input.slug),
+      "Pass the user's reason when they gave one; it is stored and shown by get_site. " +
+      "Permanence cannot be undone through the MCP tools (the site still has to be deleted explicitly with delete_site). " +
+      "At most 10 sites can be permanent at once.",
+    schema: z.object({ slug: z.string(), reason: z.string().optional() }),
+    annotations: { destructiveHint: true, idempotentHint: true },
+    handler: (input, { deps }) =>
+      makePermanent(deps, input.slug, input.reason !== undefined ? input.reason : undefined),
   }),
 ];
 

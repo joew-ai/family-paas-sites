@@ -191,6 +191,13 @@ resource "aws_cloudfront_distribution" "sites" {
     error_caching_min_ttl = 10
   }
 
+  # A throttled gate request (429) must never be cached by CloudFront.
+  custom_error_response {
+    error_code            = 429
+    response_code         = 429
+    error_caching_min_ttl = 0
+  }
+
   restrictions {
     geo_restriction {
       restriction_type = "none"

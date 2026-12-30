@@ -13,7 +13,7 @@
 - [x] OAuth 2.1 AS: metadata, authorize form, PKCE code exchange, refresh rotation, revoke,
       device authorization + device approval page; opaque tokens stored hashed.
 - [x] MCP server: initialize/ping/tools/list/tools/call, auth challenge, limits, safe tool
-      errors, 9 tools.
+      errors, 8 tools.
 - [x] Gate handler (`/__gate` GET form, POST verify, cookie, limits).
 - [x] Sweep handler.
 - [x] Lambda entry points (mcp, gate, sweep) and esbuild bundle script.
@@ -40,21 +40,23 @@
 
 - [x] Gate Lambda + form + cookie: scrypt verification, per-site token, rotation on code change,
       edge enforcement with redirect; minimum code length 8; separate gate API Gateway with its
-      own 1 rps / burst 2 throttle so gate traffic cannot starve `/mcp` and the OAuth routes.
+      own 2 rps / burst 5 throttle (429s not cached) so gate traffic cannot starve `/mcp` and the OAuth routes.
 - [x] Expiry: `expires_at = last activity + 14d` on every successful mutation; permanent sites
       exempt; `list_sites`/`get_site` expose `expires_at` and `days_remaining`.
 - [x] Daily sweep + EventBridge Scheduler: idempotent delete of S3 prefix, KVS entry, metadata;
       prunes expired OAuth auth codes / access+refresh tokens / device-flow records
       (`deleted_records` in the sweep result) since the table has no DDB TTL.
-- [x] Permanence: `make_site_permanent({ slug })` MCP tool; sets `permanent_at`; the tool
-      description requires the agent to state the site URL and get the user's explicit
-      confirmation before calling it. No approval route, token, table or webhook.
+- [x] Permanence: `make_site_permanent({ slug, reason? })` MCP tool; sets `permanent_at` and
+      optional `permanent_reason`; flagged `destructiveHint: true`; capped at 10 permanent
+      sites; the tool description requires the agent to state the site URL and get the user's
+      explicit confirmation before calling it. No approval route, token, table or webhook.
 - [x] Review follow-ups: upload limits are actually reachable (2 MiB file / 2 MiB decoded per
       call / 3 MiB JSON body, covered by a 2 MiB upload test); auth codes and refresh tokens are
       verified before consumption and redeemed with an atomic `take`; `put_files` cleans up
-      written objects when the record update loses the site, `delete_files` updates the record
-      before deleting objects; `terraform/.terraform.lock.hcl` is committed (3 platforms); dead
-      `module_ref` local removed.
+      written objects on a partial-upload failure or when the record update loses the site,
+      `delete_files` updates the record before deleting objects (comment matches behaviour);
+      `terraform/.terraform.lock.hcl` is committed (3 platforms); dead `module_ref` local and
+      unused `Store.list()` removed; gate throttle defaults 2 rps / burst 5 and 429s not cached.
 - [x] Tests: 33 total, green offline (typecheck, lint, build, terraform validate/test/fmt).
 - [ ] Apply the sites stack — **saved for the end**, together with the family-paas changes
       (M1) in one operator session. No apply has been run yet.
