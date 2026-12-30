@@ -11,3 +11,8 @@ app.config.json
 terraform/.terraform.lock.hcl
 .env*
 !.env.example
+
+# Local agent working notes
+HANDOFF.md
+PLAN.md
+issue-draft.md

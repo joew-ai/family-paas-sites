@@ -9,7 +9,6 @@ nothing has been applied; live spikes follow the final apply session. See
 **Platform issue:** [josephwegner/family-paas#2](https://github.com/josephwegner/family-paas/issues/2) and
 proposal PR [#3](https://github.com/josephwegner/family-paas/pull/3)
 (`docs/proposals/tenant-namespaces.md`) — the generic central-namespace model in §9.
-**Related:** `PLAN.md` (early notes), `HANDOFF.md` (session handoff), `issue-draft.md` (issue body).
 
 ## 1. Purpose
 
