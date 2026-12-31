@@ -51,4 +51,16 @@ run "wiring" {
     condition     = aws_route53_zone.sites.name == "sites.heywegner.com"
     error_message = "child zone name"
   }
+
+  assert {
+    condition = toset(aws_cloudfront_distribution.sites.ordered_cache_behavior[0].allowed_methods) == toset([
+      "GET", "HEAD", "OPTIONS", "POST", "PUT", "PATCH", "DELETE",
+    ])
+    error_message = "CloudFront only accepts GET/HEAD, GET/HEAD/OPTIONS, or all seven methods per behavior"
+  }
+
+  assert {
+    condition     = toset(aws_cloudfront_distribution.sites.default_cache_behavior[0].allowed_methods) == toset(["GET", "HEAD", "OPTIONS"])
+    error_message = "default behavior stays GET/HEAD/OPTIONS"
+  }
 }

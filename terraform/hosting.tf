@@ -168,8 +168,11 @@ resource "aws_cloudfront_distribution" "sites" {
   # Access-code gate: never cached, never rewritten, POST allowed so the code
   # can be submitted. Cookies are forwarded so Set-Cookie reaches the viewer.
   ordered_cache_behavior {
-    path_pattern           = "/__gate*"
-    allowed_methods        = ["GET", "HEAD", "OPTIONS", "POST"]
+    path_pattern = "/__gate*"
+    # CloudFront only accepts [GET, HEAD], [GET, HEAD, OPTIONS], or the full
+    # seven-method set. The gate posts a form, so this behavior takes the full
+    # set; the gate API itself only routes GET/POST /__gate.
+    allowed_methods        = ["GET", "HEAD", "OPTIONS", "POST", "PUT", "PATCH", "DELETE"]
     cached_methods         = ["GET", "HEAD"]
     target_origin_id       = "sites-gate"
     viewer_protocol_policy = "redirect-to-https"
