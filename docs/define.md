@@ -79,7 +79,7 @@ Mechanics and why:
 | Concern | Choice | Why |
 | --- | --- | --- |
 | Host routing | Viewer-request CF Function rewrites `uri` → `/sites/<slug>/…` | S3 origins can't be cached on `Host` (custom origins only); the post-function uri is the cache key, so sites can't bleed into each other. **Prove with a two-site spike in M2.** |
-| Slug registry | CloudFront KeyValueStore | Edge-visible, seconds to propagate; no per-site distribution or alias changes. Limits: 5 MB store, 1 KB values, 512 B keys. |
+| Slug registry | CloudFront KeyValueStore | Edge-visible, though updates can take tens of seconds to reach all locations (observed ~30 s); no per-site distribution or alias changes. Limits: 5 MB store, 1 KB values, 512 B keys. |
 | `mcp` host | `updateRequestOrigin()` from the routing function | One distribution, wildcard cert covers `mcp.sites…`. The mcp host shares the default cache behavior, so that behavior allows all seven HTTP methods (site hosts still get 405 from the function for non-GET/HEAD) and forwards Accept/Authorization/Content-Type/Origin/mcp-protocol-version through an origin request policy while the cache key stays URI-only. |
 | Origin privacy | Private bucket + OAC | Only this distribution can read objects; no direct S3 URLs. |
 | Updates | `Cache-Control: no-cache` + ETag revalidation; optional `immutable` for hashed assets | Overwrites are visible immediately without CloudFront invalidations; no `cloudfront:CreateInvalidation` in the MCP role. Deletes are enforced at the edge via the KVS. |

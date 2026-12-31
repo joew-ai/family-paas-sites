@@ -151,13 +151,18 @@ interface Polled<T> {
 async function waitFor<T>(
   name: string,
   run: () => Promise<Polled<T>>,
-  timeoutMs = 30_000,
+  timeoutMs = 120_000,
 ): Promise<T | undefined> {
+  // Key value store updates take a while to reach every edge location (seen up
+  // to ~30 s), so propagation waits get a generous default.
   const deadline = Date.now() + timeoutMs;
   let last = "";
   while (Date.now() < deadline) {
     const result = await run();
-    if (result.ok) return result.value;
+    if (result.ok) {
+      console.log(`ok   ${name}`);
+      return (result.value === undefined ? (true as T) : result.value);
+    }
     last = result.detail ?? last;
     await sleep(1000);
   }
