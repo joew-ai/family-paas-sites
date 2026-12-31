@@ -10,6 +10,12 @@
  *   - access-code gate: redirect, form, wrong code, cookie, rotation back to public
  *   - make_site_permanent with a reason, delete_site cleanup, token revocation
  *
+ * Before the checks it deletes any site left behind by an earlier run: the
+ * fixed slugs (alpha, beta) and anything named sweep-check-*. Every site
+ * created here (and created by sweep-check) is marked permanent, so the
+ * daily sweep never cleans them up - the quota would otherwise fill with
+ * leftovers after a couple of failed runs. Set SPIKE_KEEP=1 to skip.
+ *
  * Usage:
  *   CF_DOMAIN=$(terraform -chdir=terraform output -raw cloudfront_domain) \
  *   SITES_BUCKET=$(terraform -chdir=terraform output -raw content_bucket) \
@@ -198,9 +204,29 @@ async function main(): Promise<void> {
     tools.find((t) => t.name === "make_site_permanent")?.annotations?.destructiveHint === true,
   );
 
-  // Clean slate in case an earlier run left these behind.
-  for (const slug of ["alpha", "beta"]) {
-    await mcp.tool("delete_site", { slug });
+  // Clean slate: remove anything an earlier (failed) run left behind. The
+  // spike and sweep-check both leave permanent sites, so the 20-site quota
+  // fills up quickly otherwise.
+  if (process.env.SPIKE_KEEP) {
+    console.log("SPIKE_KEEP set: leaving existing sites alone");
+  } else {
+    const owned = new Set(["alpha", "beta"]);
+    const listed = await mcp.tool("list_sites", {});
+    const rows = (listed.structured?.sites ?? []) as { slug?: string; permanent?: boolean }[];
+    for (const row of rows) {
+      const slug = row.slug;
+      if (typeof slug !== "string") continue;
+      // Only reclaim our own test sites; never touch someone else's.
+      if (owned.has(slug) || slug.startsWith("sweep-check-")) owned.add(slug);
+    }
+    const leftovers = [...owned].filter((slug) => rows.some((r) => r.slug === slug));
+    for (const slug of leftovers) {
+      const removed = await mcp.tool("delete_site", { slug });
+      check(`cleanup: delete leftover site ${slug}`, !removed.isError, removed.errorCode ?? "");
+    }
+    if (leftovers.length > 0) {
+      console.log(`cleanup: deleted ${leftovers.length} leftover site(s): ${leftovers.join(", ")}`);
+    }
   }
 
   const created = await mcp.tool("create_site", { slug: "alpha" });
