@@ -8,9 +8,11 @@
  * handling clean up. Everything it creates is deleted; if the check fails the
  * leftover slug is printed so it can be removed by hand.
  *
- * Usage:
- *   SITES_BUCKET=$(terraform -chdir=terraform output -raw content_bucket) \
+ * The bucket/table/KVS names default to the terraform outputs, so from the
+ * repo root with an operator session it needs no environment:
  *   npm run sweep:check
+ * (SITES_BUCKET, SITES_TABLE, SITES_KVS_NAME, SITES_SWEEP_FUNCTION and
+ * SITES_SWEEP_SCHEDULE override the defaults if needed.)
  */
 
 import { execFileSync } from "node:child_process";
@@ -18,14 +20,28 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-const TABLE = process.env.SITES_TABLE ?? "sites-data-prod";
-const BUCKET = process.env.SITES_BUCKET ?? "";
+function tfOutput(name: string): string {
+  try {
+    return execFileSync("terraform", ["-chdir=terraform", "output", "-raw", name], {
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe"],
+    }).trim();
+  } catch {
+    return "";
+  }
+}
+
+const BUCKET = process.env.SITES_BUCKET || tfOutput("content_bucket");
+const TABLE = process.env.SITES_TABLE || tfOutput("metadata_table") || "sites-data-prod";
+const KVS_NAME =
+  process.env.SITES_KVS_NAME || tfOutput("key_value_store_name") || "sites-routing-prod";
 const FUNCTION = process.env.SITES_SWEEP_FUNCTION ?? "sites-sweep-prod";
 const SCHEDULE = process.env.SITES_SWEEP_SCHEDULE ?? "sites-sweep-prod";
-const KVS_NAME = process.env.SITES_KVS_NAME ?? "sites-routing-prod";
 
 if (!BUCKET) {
-  console.error("Set SITES_BUCKET (terraform output content_bucket)");
+  console.error(
+    "Could not read content_bucket from terraform outputs; set SITES_BUCKET=$(terraform -chdir=terraform output -raw content_bucket)",
+  );
   process.exit(2);
 }
 
