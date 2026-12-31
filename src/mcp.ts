@@ -183,6 +183,18 @@ const envelope = z.object({
   params: z.record(z.string(), z.unknown()).optional(),
 });
 
+/** Safe, bounded detail for the operator log when a tool throws unexpectedly. */
+function errorDetail(error: unknown): Record<string, string | number> {
+  if (!(error instanceof Error)) return { errorName: typeof error };
+  const candidate = error as Error & { $metadata?: { httpStatusCode?: number } };
+  const statusCode = candidate.$metadata?.httpStatusCode;
+  return {
+    errorName: error.name,
+    ...(typeof statusCode === "number" ? { statusCode } : {}),
+    errorMessage: error.message.replace(/\s+/g, " ").trim().slice(0, 200),
+  };
+}
+
 function decodeBody(event: APIGatewayProxyEventV2): string {
   return event.isBase64Encoded
     ? Buffer.from(event.body || "", "base64").toString("utf8")
@@ -366,6 +378,7 @@ export function createMcpHandler(config: McpConfig) {
       log({
         event: "tool_failure",
         tool: toolName,
+        ...errorDetail(failure),
         ...(context?.lambdaRequestId ? { lambdaRequestId: context.lambdaRequestId } : {}),
       });
       return reply(200, {
