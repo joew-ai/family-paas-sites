@@ -38,6 +38,31 @@ test("metadata endpoints describe the resource and authorization server", async 
   assert.equal(metadata.jwks_uri, undefined, "opaque tokens: no JWKS");
 });
 
+test("token endpoint accepts client_id from HTTP Basic auth", async () => {
+  const world = makeWorld();
+  const handler = makeHttpHandler(world);
+  const code = await authorizeCode(handler);
+  const basic = Buffer.from("test-client:unused-secret").toString("base64");
+  const tokens = await handler(
+    apiEvent({
+      method: "POST",
+      path: "/token",
+      headers: {
+        "content-type": "application/x-www-form-urlencoded",
+        authorization: `Basic ${basic}`,
+      },
+      body: formBody({
+        grant_type: "authorization_code",
+        code,
+        code_verifier: VERIFIER,
+        redirect_uri: ALLOWED_REDIRECT,
+      }),
+    }),
+  );
+  assert.equal(tokens.statusCode, 200);
+  assert.ok(parseBody(tokens).access_token);
+});
+
 test("authorize: form, wrong password, and PKCE code exchange", async () => {
   const world = makeWorld();
   const handler = makeHttpHandler(world);

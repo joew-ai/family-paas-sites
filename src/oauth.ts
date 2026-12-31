@@ -365,14 +365,34 @@ async function issueTokens(
   };
 }
 
+/** client_id from the form body, or from HTTP Basic auth (client_secret_basic clients). */
+function requestClientId(params: URLSearchParams, authorization: string | undefined): string {
+  const bodyId = params.get("client_id");
+  if (bodyId) return bodyId;
+  if (authorization) {
+    const match = /^Basic\s+(.+)$/i.exec(authorization.trim());
+    if (match) {
+      try {
+        const decoded = Buffer.from(match[1], "base64").toString("utf8");
+        const id = decodeURIComponent(decoded.split(":")[0] ?? "");
+        if (id) return id;
+      } catch {
+        // fall through: treat as no client id
+      }
+    }
+  }
+  return "";
+}
+
 export async function handleToken(
   body: string,
   contentType: string | undefined,
   config: OAuthConfig,
+  authorization?: string,
 ): Promise<OAuthResult> {
   const params = parseParams(body, contentType);
   const grantType = params.get("grant_type");
-  const clientId = params.get("client_id") ?? "";
+  const clientId = requestClientId(params, authorization);
 
   if (grantType === "authorization_code") {
     const code = params.get("code") ?? "";

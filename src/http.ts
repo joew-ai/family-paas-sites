@@ -78,7 +78,9 @@ export function createHttpHandler(config: HttpConfig) {
     }
     if (path === "/token") {
       return method === "POST"
-        ? toResult(await handleToken(body, contentType, config.oauth))
+        ? toResult(
+            await handleToken(body, contentType, config.oauth, headers.authorization),
+          )
         : json(405, { error: "method_not_allowed" }, { allow: "POST" });
     }
     if (path === "/revoke") {

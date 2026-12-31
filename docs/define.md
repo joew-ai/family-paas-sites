@@ -2,7 +2,7 @@
 
 **Status:** Decisions resolved (2026-12-30). M0 done; M1 (family-paas) is with Joe in parallel; M2
 (control plane + Terraform) and M3 (gate, expiry sweep + OAuth pruning, `make_site_permanent`
-tool) are written and validated offline (43 tests, typecheck, lint, build, `terraform validate`,
+tool) are written and validated offline (44 tests, typecheck, lint, build, `terraform validate`,
 mocked `terraform test`). **Terraform applies are saved for the end** — nothing has been applied;
 live spikes follow the final apply session. See `openspec/changes/add-sites-service/tasks.md`.
 **Platform issue:** [josephwegner/family-paas#2](https://github.com/josephwegner/family-paas/issues/2) and
@@ -127,6 +127,8 @@ decoded per call (3 MiB JSON body); compute 256 MB / 5 s per request; log retent
 - **Agent credential** — OAuth 2.1 (authorization code + PKCE) for browser-capable clients and a
   device-code flow for CLI agents; tokens held by the agent platform's connector store, no
   plaintext secrets in repos or shell. Access tokens carry a scope that permits site tools only.
+  Browser clients need their exact redirect URI in `allowed_redirects` (ChatGPT connector and
+  Open WebUI's `https://<webui>/oauth/clients/mcp:<connection-id>/callback` are configured).
 - **OAuth token storage** — opaque random tokens (32 bytes); only SHA-256 hashes in DynamoDB
   with TTL; the same table powers the per-request lookup. No JWT signing key, no KMS, no
   Secrets Manager (jev-mcp used a KMS RSA key to sign JWTs; nothing here needs local
