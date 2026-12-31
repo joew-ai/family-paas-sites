@@ -6,11 +6,12 @@
   "scripts": {
     "test": "npx tsx --test test/*.test.ts",
     "typecheck": "tsc --noEmit",
-    "lint": "eslint src lambdas test",
+    "lint": "eslint src lambdas test scripts",
     "build": "esbuild lambdas/mcp/index.ts --bundle --platform=node --target=node20 --outfile=dist/lambdas/mcp/index.js && esbuild lambdas/gate/index.ts --bundle --platform=node --target=node20 --outfile=dist/lambdas/gate/index.js && esbuild lambdas/sweep/index.ts --bundle --platform=node --target=node20 --outfile=dist/lambdas/sweep/index.js",
     "deploy:seed": "npx tsx node_modules/family-paas/packages/deploy/src/index.ts --seed-lambdas",
     "deploy:lambdas": "npx tsx node_modules/family-paas/packages/deploy/src/index.ts --lambdas-only",
-    "terraform:init": "npx tsx node_modules/family-paas/packages/deploy/src/index.ts --terraform-init"
+    "terraform:init": "npx tsx node_modules/family-paas/packages/deploy/src/index.ts --terraform-init",
+    "spike": "npx tsx scripts/spike.ts"
   },
   "dependencies": {
     "@aws-sdk/client-cloudfront": "^3.1199.0",
