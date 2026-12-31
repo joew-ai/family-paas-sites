@@ -11,7 +11,8 @@
     "deploy:seed": "npx tsx node_modules/family-paas/packages/deploy/src/index.ts --seed-lambdas",
     "deploy:lambdas": "npx tsx node_modules/family-paas/packages/deploy/src/index.ts --lambdas-only",
     "terraform:init": "npx tsx node_modules/family-paas/packages/deploy/src/index.ts --terraform-init",
-    "spike": "npx tsx scripts/spike.ts"
+    "spike": "npx tsx scripts/spike.ts",
+    "sweep:check": "npx tsx scripts/sweep-check.ts"
   },
   "dependencies": {
     "@aws-sdk/client-cloudfront": "^3.1199.0",
