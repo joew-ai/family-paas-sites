@@ -60,7 +60,36 @@ run "wiring" {
   }
 
   assert {
-    condition     = toset(aws_cloudfront_distribution.sites.default_cache_behavior[0].allowed_methods) == toset(["GET", "HEAD", "OPTIONS"])
-    error_message = "default behavior stays GET/HEAD/OPTIONS"
+    condition = toset(aws_cloudfront_distribution.sites.default_cache_behavior[0].allowed_methods) == toset([
+      "GET", "HEAD", "OPTIONS", "POST", "PUT", "PATCH", "DELETE",
+    ])
+    error_message = "default behavior must allow the control-plane POSTs (mcp host shares it; site hosts are limited by the function)"
+  }
+
+  assert {
+    condition = alltrue([
+      aws_cloudfront_cache_policy.sites.parameters_in_cache_key_and_forwarded_to_origin[0].headers_config[0].header_behavior == "none",
+      aws_cloudfront_cache_policy.sites.parameters_in_cache_key_and_forwarded_to_origin[0].cookies_config[0].cookie_behavior == "none",
+      aws_cloudfront_cache_policy.sites.parameters_in_cache_key_and_forwarded_to_origin[0].query_strings_config[0].query_string_behavior == "none",
+    ])
+    error_message = "cache key must stay URI-only"
+  }
+
+  assert {
+    condition = alltrue([
+      for header in ["Accept", "Authorization", "Content-Type", "Origin", "mcp-protocol-version"] :
+      contains(aws_cloudfront_origin_request_policy.sites.headers_config[0].headers[0].items, header)
+    ])
+    error_message = "origin request policy must forward the control-plane headers"
+  }
+
+  assert {
+    condition     = !contains(aws_cloudfront_origin_request_policy.sites.headers_config[0].headers[0].items, "Host")
+    error_message = "Host must not be whitelisted (API Gateway host comes from updateRequestOrigin)"
+  }
+
+  assert {
+    condition     = aws_cloudfront_origin_request_policy.sites.query_strings_config[0].query_string_behavior == "all"
+    error_message = "query strings must reach the API origin (OAuth /authorize parameters)"
   }
 }

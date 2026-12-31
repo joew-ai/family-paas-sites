@@ -109,6 +109,60 @@ resource "aws_cloudfront_function" "gate_host_check" {
   code = file("${path.module}/../edge/gate-host-check.js")
 }
 
+# The default behavior serves static sites AND the mcp control-plane host (the
+# viewer-request function repoints mcp.* at the API origin). CloudFront only
+# accepts [GET, HEAD], [GET, HEAD, OPTIONS], or the full seven-method set per
+# behavior, so the behavior allows all seven; site hosts are still limited to
+# GET/HEAD by the routing function. The cache key stays URI-only, and the
+# origin request policy forwards the headers and query strings the OAuth/MCP
+# routes read (Host is deliberately not forwarded: the API Gateway host comes
+# from cf.updateRequestOrigin()).
+resource "aws_cloudfront_cache_policy" "sites" {
+  name        = "${var.app_name}-sites-cache-${var.environment}"
+  comment     = "URI-only cache key; TTLs come from origin Cache-Control"
+  default_ttl = 0
+  min_ttl     = 0
+  max_ttl     = 31536000
+
+  parameters_in_cache_key_and_forwarded_to_origin {
+    enable_accept_encoding_gzip = true
+
+    cookies_config {
+      cookie_behavior = "none"
+    }
+
+    headers_config {
+      header_behavior = "none"
+    }
+
+    query_strings_config {
+      query_string_behavior = "none"
+    }
+  }
+}
+
+resource "aws_cloudfront_origin_request_policy" "sites" {
+  name    = "${var.app_name}-sites-origin-request-${var.environment}"
+  comment = "Forward control-plane headers and query strings to the API origin; Host stays the origin domain"
+
+  cookies_config {
+    cookie_behavior = "none"
+  }
+
+  headers_config {
+    header_behavior = "whitelist"
+    headers {
+      items = ["Accept", "Authorization", "Content-Type", "Origin", "mcp-protocol-version"]
+    }
+  }
+
+  # Forwarded to the origin (so OAuth GET /authorize?... params arrive) but not
+  # part of the cache key (which stays URI-only via the cache policy).
+  query_strings_config {
+    query_string_behavior = "all"
+  }
+}
+
 resource "aws_cloudfront_distribution" "sites" {
   enabled         = true
   is_ipv6_enabled = true
@@ -142,22 +196,15 @@ resource "aws_cloudfront_distribution" "sites" {
   # never share a cache entry. TTLs are left to the origin Cache-Control values
   # written by put_files (no-cache, or immutable for hashed assets).
   default_cache_behavior {
-    allowed_methods        = ["GET", "HEAD", "OPTIONS"]
-    cached_methods         = ["GET", "HEAD"]
-    target_origin_id       = "sites-content"
-    viewer_protocol_policy = "redirect-to-https"
-    compress               = true
-
-    forwarded_values {
-      query_string = false
-      cookies {
-        forward = "none"
-      }
-    }
-
-    min_ttl     = 0
-    default_ttl = 0
-    max_ttl     = 31536000
+    # All seven because the mcp host shares this behavior; site hosts get a
+    # 405 from the routing function for anything but GET/HEAD.
+    allowed_methods          = ["GET", "HEAD", "OPTIONS", "POST", "PUT", "PATCH", "DELETE"]
+    cached_methods           = ["GET", "HEAD"]
+    target_origin_id         = "sites-content"
+    viewer_protocol_policy   = "redirect-to-https"
+    compress                 = true
+    cache_policy_id          = aws_cloudfront_cache_policy.sites.id
+    origin_request_policy_id = aws_cloudfront_origin_request_policy.sites.id
 
     function_association {
       event_type   = "viewer-request"
