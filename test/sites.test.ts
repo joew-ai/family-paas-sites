@@ -230,6 +230,12 @@ test("makePermanent exempts a site from the sweep and is idempotent", async () =
   await expectSiteError(makePermanent(world.deps, "missing"), "site_not_found");
   await deleteSite(world.deps, "alpha");
   assert.equal(await world.store.getSite("alpha"), null);
+
+  // an empty or whitespace reason is treated as omitted, not as an error
+  await createSite(world.deps, { slug: "beta" });
+  const noReason = await makePermanent(world.deps, "beta", "   ");
+  assert.equal(noReason.permanent, true);
+  assert.equal(noReason.permanent_reason, undefined);
 });
 
 test("a partial put_files failure cleans up the objects already written", async () => {
@@ -252,6 +258,35 @@ test("a partial put_files failure cleans up the objects already written", async 
   );
   world.objects.putObject = originalPut;
   assert.deepEqual(world.objects.keys("alpha"), [], "first object rolled back");
+});
+
+test("a failed upload keeps pre-existing files it was overwriting", async () => {
+  const world = makeWorld();
+  await createSite(world.deps, { slug: "alpha" });
+  await putFiles(world.deps, { slug: "alpha", files: [{ path: "index.html", content_text: "v1" }] });
+  const originalPut = world.objects.putObject.bind(world.objects);
+  world.objects.putObject = async (key, body, contentType, cacheControl) => {
+    if (key.endsWith("new.txt")) throw new Error("injected storage failure");
+    return originalPut(key, body, contentType, cacheControl);
+  };
+  await assert.rejects(
+    putFiles(world.deps, {
+      slug: "alpha",
+      files: [
+        { path: "index.html", content_text: "v2" },
+        { path: "new.txt", content_text: "brand new" },
+      ],
+    }),
+    /injected storage failure/,
+  );
+  world.objects.putObject = originalPut;
+  assert.deepEqual(
+    world.objects.keys("alpha"),
+    ["sites/alpha/index.html"],
+    "pre-existing file kept, the new one rolled back",
+  );
+  const site = await getSite(world.deps, "alpha");
+  assert.equal(site.file_count, 1, "record untouched by the failed call");
 });
 
 test("a put_files that loses the site record cleans up the objects it wrote", async () => {

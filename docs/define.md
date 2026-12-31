@@ -2,7 +2,7 @@
 
 **Status:** Decisions resolved (2026-12-30). M0 done; M1 (family-paas) is with Joe in parallel; M2
 (control plane + Terraform) and M3 (gate, expiry sweep + OAuth pruning, `make_site_permanent`
-tool) are written and validated offline (35 tests, typecheck, lint, build, `terraform validate`,
+tool) are written and validated offline (36 tests, typecheck, lint, build, `terraform validate`,
 mocked `terraform test`). **Terraform applies are saved for the end** — nothing has been applied;
 live spikes follow the final apply session. See `openspec/changes/add-sites-service/tasks.md`.
 **Platform issue:** [josephwegner/family-paas#2](https://github.com/josephwegner/family-paas/issues/2) and
@@ -201,8 +201,9 @@ additions in place, and `heywegner.com` resolves publicly to its Route 53 name s
    lookup.
 3. Edge routing function: host validation, reserved-slug rejection, KVS lookup, uri rewrite to
    `/sites/<slug>/…`, apex/default-host rejection, and a `/__gate*` host-check function so the
-   gate page only answers on real site hosts. Missing objects become a plain 404 from the
-   distribution (no per-site `404.html`).
+   gate page only answers on real site hosts. The bucket policy grants `s3:ListBucket` to the
+   distribution so missing objects are a real 404 from S3 (no 403→404 remapping, no per-site
+   `404.html`); custom error responses only set caching TTLs (429 is never cached).
 4. MCP server: tools in §4, OAuth scopes, quotas, safe errors, no content/secret logging.
 5. KVS + metadata sync on every mutation.
 6. Spikes/verification (blocking):

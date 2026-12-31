@@ -44,18 +44,34 @@ resource "aws_s3_bucket_policy" "sites" {
 
   policy = jsonencode({
     Version = "2012-10-17"
-    Statement = [{
-      Sid       = "AllowCloudFrontDistribution"
-      Effect    = "Allow"
-      Principal = { Service = "cloudfront.amazonaws.com" }
-      Action    = "s3:GetObject"
-      Resource  = "${aws_s3_bucket.sites.arn}/*"
-      Condition = {
-        StringEquals = {
-          "AWS:SourceArn" = aws_cloudfront_distribution.sites.arn
+    Statement = [
+      {
+        Sid       = "AllowCloudFrontDistribution"
+        Effect    = "Allow"
+        Principal = { Service = "cloudfront.amazonaws.com" }
+        Action    = "s3:GetObject"
+        Resource  = "${aws_s3_bucket.sites.arn}/*"
+        Condition = {
+          StringEquals = {
+            "AWS:SourceArn" = aws_cloudfront_distribution.sites.arn
+          }
+        }
+      },
+      {
+        # Without ListBucket an OAC miss comes back as 403 AccessDenied; with it
+        # S3 returns 404 for a missing object, so no error-code remapping is needed.
+        Sid       = "AllowCloudFrontListBucketFor404s"
+        Effect    = "Allow"
+        Principal = { Service = "cloudfront.amazonaws.com" }
+        Action    = "s3:ListBucket"
+        Resource  = aws_s3_bucket.sites.arn
+        Condition = {
+          StringEquals = {
+            "AWS:SourceArn" = aws_cloudfront_distribution.sites.arn
+          }
         }
       }
-    }]
+    ]
   })
 
   depends_on = [aws_s3_bucket_public_access_block.sites]
@@ -177,24 +193,22 @@ resource "aws_cloudfront_distribution" "sites" {
     }
   }
 
-  # Missing objects come back from S3 as 403 (OAC) or 404; present both as a
-  # plain 404.
+  # Error caching only: no response_code / response_page_path (CloudFront requires
+  # both together and would replace origin bodies). Missing objects are a real 404
+  # because the bucket policy grants ListBucket to the distribution.
   custom_error_response {
     error_code            = 403
-    response_code         = 404
     error_caching_min_ttl = 10
   }
 
   custom_error_response {
     error_code            = 404
-    response_code         = 404
     error_caching_min_ttl = 10
   }
 
-  # A throttled gate request (429) must never be cached by CloudFront.
+  # A throttled gate request (429) is never cached and the origin body passes through.
   custom_error_response {
     error_code            = 429
-    response_code         = 429
     error_caching_min_ttl = 0
   }
 

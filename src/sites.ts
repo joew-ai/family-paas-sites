@@ -248,11 +248,15 @@ export async function putFiles(
   }
 
   const files = { ...(site.files ?? {}) };
+  const newPaths = new Set<string>();
   let fileCount = site.fileCount;
   let byteCount = site.byteCount;
   for (const file of prepared) {
     const previous = files[file.path] ?? 0;
-    if (previous === 0) fileCount += 1;
+    if (previous === 0) {
+      fileCount += 1;
+      newPaths.add(file.path);
+    }
     byteCount += file.body.byteLength - previous;
     files[file.path] = file.body.byteLength;
   }
@@ -274,10 +278,12 @@ export async function putFiles(
     for (const file of prepared) {
       const key = siteObjectKey(site.slug, file.path);
       await deps.objects.putObject(key, file.body, file.contentType, file.cacheControl);
-      writtenKeys.push(key);
+      // Only brand-new keys are rolled back on failure; an overwritten file stays
+      // because the untouched record still lists it (we cannot restore old bytes).
+      if (newPaths.has(file.path)) writtenKeys.push(key);
     }
   } catch (error) {
-    // A partial upload must not leave objects under a live site's prefix.
+    // A partial upload must not leave new objects under a live site's prefix.
     await deps.objects.deleteObjects(writtenKeys).catch(() => {});
     throw error;
   }
@@ -408,12 +414,10 @@ export async function makePermanent(
 ): Promise<PublicSite> {
   const site = await requireSite(deps, slug);
   const now = nowOf(deps);
-  let permanentReason: string | undefined;
-  if (reason !== undefined) {
-    permanentReason = String(reason).trim();
-    if (permanentReason.length < 1 || permanentReason.length > 300) {
-      throw new SiteError("invalid_reason", "Provide a reason between 1 and 300 characters.");
-    }
+  // An empty or whitespace-only reason is treated as omitted, not as an error.
+  const permanentReason = reason === undefined ? "" : String(reason).trim();
+  if (permanentReason.length > 300) {
+    throw new SiteError("invalid_reason", "Reason must be 300 characters or fewer.");
   }
   if (!site.permanent) {
     const permanentCount = (await deps.store.listSites()).filter((s) => s.permanent).length;
@@ -426,7 +430,7 @@ export async function makePermanent(
     site.permanent = true;
     site.permanentAt = now.toISOString();
   }
-  if (permanentReason !== undefined) site.permanentReason = permanentReason;
+  if (permanentReason) site.permanentReason = permanentReason;
   site.updatedAt = now.toISOString();
   if (!(await deps.store.putSite(site))) {
     throw new SiteError("site_not_found", `Site "${site.slug}" was deleted during the update.`);
