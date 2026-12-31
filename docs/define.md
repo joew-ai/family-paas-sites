@@ -2,7 +2,7 @@
 
 **Status:** Decisions resolved (2026-12-30). M0 done; M1 (family-paas) is with Joe in parallel; M2
 (control plane + Terraform) and M3 (gate, expiry sweep + OAuth pruning, `make_site_permanent`
-tool) are written and validated offline (36 tests, typecheck, lint, build, `terraform validate`,
+tool) are written and validated offline (39 tests, typecheck, lint, build, `terraform validate`,
 mocked `terraform test`). **Terraform applies are saved for the end** — nothing has been applied;
 live spikes follow the final apply session. See `openspec/changes/add-sites-service/tasks.md`.
 **Platform issue:** [josephwegner/family-paas#2](https://github.com/josephwegner/family-paas/issues/2) and

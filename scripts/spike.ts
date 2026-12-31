@@ -315,6 +315,7 @@ async function main(): Promise<void> {
     method: "POST",
     headers: { "content-type": "application/x-www-form-urlencoded" },
     body: form({ site: "alpha", code: "wrong-code" }),
+    redirect: "manual",
   });
   await wrong.arrayBuffer();
   check("wrong access code is rejected", wrong.status === 401, `got ${wrong.status}`);
@@ -323,6 +324,7 @@ async function main(): Promise<void> {
     method: "POST",
     headers: { "content-type": "application/x-www-form-urlencoded" },
     body: form({ site: "alpha", code: "spike-code-1" }),
+    redirect: "manual",
   });
   await good.arrayBuffer();
   const cookieValue = gateCookie(good);

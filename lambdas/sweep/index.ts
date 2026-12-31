@@ -8,12 +8,12 @@ let run: ReturnType<typeof createSweepHandler> | undefined;
 function build() {
   const table = process.env.SITES_TABLE;
   const bucket = process.env.SITES_BUCKET;
-  const kvsName = process.env.SITES_KVS_NAME;
-  if (!table || !bucket || !kvsName) throw new Error("Missing configuration");
+  const kvsArn = process.env.SITES_KVS_ARN;
+  if (!table || !bucket || !kvsArn) throw new Error("Missing configuration");
   const deps = {
     store: new DynamoStore({ tableName: table }),
     objects: new S3ObjectStore(bucket),
-    kvs: new CloudFrontKvsWriter(kvsName),
+    kvs: new CloudFrontKvsWriter(kvsArn),
   };
   return createSweepHandler(deps, (entry) => console.log(JSON.stringify(entry)));
 }

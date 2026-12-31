@@ -33,7 +33,7 @@ function build(): HttpConfig {
   const deps = {
     store,
     objects: new S3ObjectStore(required("SITES_BUCKET")),
-    kvs: new CloudFrontKvsWriter(required("SITES_KVS_NAME")),
+    kvs: new CloudFrontKvsWriter(required("SITES_KVS_ARN")),
   };
   const allowedSubjects = jsonList("OAUTH_ALLOWED_SUBJECTS", false);
   const allowedRedirects = jsonList("OAUTH_ALLOWED_REDIRECTS", true).map((value) => {

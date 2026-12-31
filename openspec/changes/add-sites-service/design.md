@@ -8,7 +8,7 @@ The authoritative design is `docs/define.md`. Implementation map:
 | Access-code hashing, gate cookie | `src/access.ts` |
 | Site records, store (memory + DynamoDB) | `src/store.ts` |
 | S3 objects (memory + S3) | `src/objects.ts` |
-| CloudFront KVS payload + writer | `src/kvs.ts`, `src/kvs-cloudfront.ts` |
+| CloudFront KVS payload + writer (cloudfront-keyvaluestore `UpdateKeys`) | `src/kvs.ts`, `src/kvs-cloudfront.ts` |
 | Viewer-request routing function | `edge/site-router.js.tftpl` (Terraform injects `mcp_origin`) |
 | `/__gate*` host check function | `edge/gate-host-check.js` |
 | Terraform stack | `terraform/{backend,variables,main,dns,hosting,control_plane,outputs}.tf`, `terraform/tests/plan.tftest.hcl` |

@@ -65,13 +65,13 @@ npm run deploy:lambdas  # later code-only updates: update code, publish, advance
 | `SITES_RESOURCE` | `https://mcp.sites.heywegner.com/mcp` |
 | `SITES_TABLE` | DynamoDB metadata table name |
 | `SITES_BUCKET` | private content bucket name |
-| `SITES_KVS_NAME` | CloudFront KeyValueStore name |
+| `SITES_KVS_ARN` | CloudFront KeyValueStore ARN (data-plane `UpdateKeys` via cloudfront-keyvaluestore) |
 | `OAUTH_ALLOWED_SUBJECTS` | JSON array of subjects allowed to authorize (e.g. `["joe"]`) |
 | `OAUTH_ALLOWED_REDIRECTS` | JSON array of exact HTTPS redirect URIs for OAuth clients |
 | `OAUTH_PASSWORD_HASH` | `scrypt$<salt base64url>$<hash base64url>` for the operator login |
 | `ALLOWED_ORIGINS` | JSON array of browser Origins allowed to call `/mcp` (may be `[]`) |
 
-`lambdas/gate`: `SITES_TABLE`. `lambdas/sweep`: `SITES_TABLE`, `SITES_BUCKET`, `SITES_KVS_NAME`.
+`lambdas/gate`: `SITES_TABLE`. `lambdas/sweep`: `SITES_TABLE`, `SITES_BUCKET`, `SITES_KVS_ARN`.
 
 ## Permanence
 
@@ -90,7 +90,7 @@ npx tsx -e 'import("./src/oauth.js").then(m => console.log(m.hashPassword("your-
 ## Status
 
 M2 (control plane + Terraform) and M3 (gate, expiry sweep + OAuth pruning, `make_site_permanent`)
-are written and validated offline (36 tests, typecheck, lint, build, `terraform validate`,
+are written and validated offline (39 tests, typecheck, lint, build, `terraform validate`,
 mocked `terraform test`). No apply has been run — applies are saved for the end. Remaining
 after that apply: live spikes and (optionally) M4 compute. See
 `openspec/changes/add-sites-service/tasks.md`.

@@ -19,7 +19,7 @@ module "table" {
 
 locals {
   sites_prefix_arn = "${aws_s3_bucket.sites.arn}/sites/*"
-  kvs_rw_actions   = ["cloudfront:DescribeKeyValueStore", "cloudfront:UpdateKeyValueStore"]
+  kvs_rw_actions   = ["cloudfront-keyvaluestore:DescribeKeyValueStore", "cloudfront-keyvaluestore:UpdateKeys"]
 
   lambda_assume_role = jsonencode({
     Version = "2012-10-17"
@@ -160,7 +160,7 @@ module "mcp" {
     SITES_RESOURCE          = local.resource_url
     SITES_TABLE             = module.table.table_name
     SITES_BUCKET            = aws_s3_bucket.sites.id
-    SITES_KVS_NAME          = aws_cloudfront_key_value_store.sites.name
+    SITES_KVS_ARN           = aws_cloudfront_key_value_store.sites.arn
     OAUTH_ALLOWED_SUBJECTS  = jsonencode(var.allowed_subjects)
     OAUTH_ALLOWED_REDIRECTS = jsonencode(var.allowed_redirects)
     OAUTH_PASSWORD_HASH     = var.oauth_password_hash
@@ -200,9 +200,9 @@ module "sweep" {
   log_retention_days = var.log_retention_days
 
   environment_variables = {
-    SITES_TABLE    = module.table.table_name
-    SITES_BUCKET   = aws_s3_bucket.sites.id
-    SITES_KVS_NAME = aws_cloudfront_key_value_store.sites.name
+    SITES_TABLE   = module.table.table_name
+    SITES_BUCKET  = aws_s3_bucket.sites.id
+    SITES_KVS_ARN = aws_cloudfront_key_value_store.sites.arn
   }
 }
 

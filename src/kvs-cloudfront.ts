@@ -1,24 +1,49 @@
 import {
-  CloudFrontClient,
+  CloudFrontKeyValueStoreClient,
   DescribeKeyValueStoreCommand,
-  UpdateKeyValueStoreCommand,
-  type CloudFrontClientConfig,
-} from "@aws-sdk/client-cloudfront";
+  UpdateKeysCommand,
+  type CloudFrontKeyValueStoreClientConfig,
+  type DeleteKeyRequestListItem,
+  type PutKeyRequestListItem,
+} from "@aws-sdk/client-cloudfront-keyvaluestore";
 import { assertKvsEntry, type KvsWriter } from "./kvs.js";
 
 /**
  * Writes single key/value pairs into the CloudFront KeyValueStore used by the
- * viewer-request routing function. UpdateKeyValueStore is ETag-conditional; a
- * concurrent writer causes a retry with a fresh ETag.
+ * viewer-request routing function.
+ *
+ * Keys are modified through the CloudFront KeyValueStore data-plane API
+ * (cloudfront-keyvaluestore `UpdateKeys`), NOT the CloudFront management
+ * `UpdateKeyValueStore` call - that one only edits the store's comment and
+ * silently ignores Puts/Deletes. `UpdateKeys` is ETag-conditional; a
+ * ConflictException means another writer won the race, so re-read the ETag and
+ * retry.
  */
+
+export interface KvsKeyClient {
+  send(command: DescribeKeyValueStoreCommand | UpdateKeysCommand): Promise<unknown>;
+}
+
+const MAX_ATTEMPTS = 5;
+
+function isConflict(error: unknown): boolean {
+  return (
+    typeof error === "object" &&
+    error !== null &&
+    "name" in error &&
+    (error as { name?: string }).name === "ConflictException"
+  );
+}
+
 export class CloudFrontKvsWriter implements KvsWriter {
-  private readonly client: CloudFrontClient;
+  private readonly client: KvsKeyClient;
 
   constructor(
-    private readonly storeName: string,
-    config: CloudFrontClientConfig = {},
+    private readonly kvsArn: string,
+    client?: KvsKeyClient,
+    config: CloudFrontKeyValueStoreClientConfig = {},
   ) {
-    this.client = new CloudFrontClient(config);
+    this.client = client ?? new CloudFrontKeyValueStoreClient(config);
   }
 
   async put(key: string, value: string): Promise<void> {
@@ -31,31 +56,26 @@ export class CloudFrontKvsWriter implements KvsWriter {
   }
 
   private async update(change: {
-    Puts?: { Key: string; Value: string }[];
-    Deletes?: { Key: string }[];
+    Puts?: PutKeyRequestListItem[];
+    Deletes?: DeleteKeyRequestListItem[];
   }): Promise<void> {
-    for (let attempt = 0; attempt < 3; attempt += 1) {
-      const described = await this.client.send(
-        new DescribeKeyValueStoreCommand({ Name: this.storeName }),
-      );
+    for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt += 1) {
+      const described = (await this.client.send(
+        new DescribeKeyValueStoreCommand({ KvsARN: this.kvsArn }),
+      )) as { ETag?: string };
       if (!described.ETag) throw new Error("KeyValueStore has no ETag");
       try {
         await this.client.send(
-          new UpdateKeyValueStoreCommand({
-            Name: this.storeName,
+          new UpdateKeysCommand({
+            KvsARN: this.kvsArn,
             IfMatch: described.ETag,
-            Comment: "family-paas-sites KVS update",
             ...(change.Puts ? { Puts: change.Puts } : {}),
             ...(change.Deletes ? { Deletes: change.Deletes } : {}),
           }),
         );
         return;
       } catch (error) {
-        const name =
-          typeof error === "object" && error !== null && "name" in error
-            ? (error as { name?: string }).name
-            : "";
-        if (name !== "PreconditionFailed" || attempt === 2) throw error;
+        if (!isConflict(error) || attempt === MAX_ATTEMPTS - 1) throw error;
       }
     }
   }
