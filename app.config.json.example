@@ -5,18 +5,25 @@
   "environment": "prod",
   "region": "us-east-1",
   "terraform": {
-    "stateBucket": "",
+    "stateBucket": "family-paas-terraform-state-847547469929",
     "stateRegion": "us-east-1",
     "statePrefix": "tenants/joe/apps",
-    "stateRoleArn": "arn:aws:iam::"
+    "stateRoleArn": "arn:aws:iam::847547469929:role/family-paas-joe-state"
   },
-  "lambdas": ["mcp", "gate", "sweep"],
+  "lambdas": [
+    "mcp",
+    "gate",
+    "sweep"
+  ],
   "frontend": {
     "buildCommand": "false",
     "distDir": "dist/frontend"
   },
   "esbuild": {
     "target": "node20",
-    "external": ["aws-sdk", "aws-lambda"]
+    "external": [
+      "aws-sdk",
+      "aws-lambda"
+    ]
   }
 }

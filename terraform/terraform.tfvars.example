@@ -1,10 +1,9 @@
-workload_account_id  = "" # joe_workload account ID
-platform_account_id  = "" # joe_platform account ID (holds heywegner.com)
-parent_zone_id       = "" # heywegner.com hosted zone ID (family-paas terraform/domains output)
-parent_dns_role_arn  = "arn:aws:iam::000000000000:role/family-paas-joe-dns"
-
-parent_domain = "heywegner.com"
-site_label    = "sites"
+workload_account_id  = ""            # joe-workload account ID (not the platform account)
+platform_account_id  = "847547469929" # joe-platform
+parent_domain        = "heywegner.com"
+site_label           = "sites"
+parent_zone_id       = "Z04802563J48YU63QA7ML"
+parent_dns_role_arn  = "arn:aws:iam::847547469929:role/family-paas-joe-dns"
 
 allowed_subjects  = ["joe"]
 allowed_redirects = ["https://chatgpt.com/connector_platform_oauth_redirect"]
