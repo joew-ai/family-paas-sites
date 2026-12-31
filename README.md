@@ -90,7 +90,7 @@ npx tsx -e 'import("./src/oauth.js").then(m => console.log(m.hashPassword("your-
 ## Status
 
 M2 (control plane + Terraform) and M3 (gate, expiry sweep + OAuth pruning, `make_site_permanent`)
-are written and validated offline (39 tests, typecheck, lint, build, `terraform validate`,
+are written and validated offline (43 tests, typecheck, lint, build, `terraform validate`,
 mocked `terraform test`). No apply has been run — applies are saved for the end. Remaining
 after that apply: live spikes and (optionally) M4 compute. See
 `openspec/changes/add-sites-service/tasks.md`.

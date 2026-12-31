@@ -2,9 +2,17 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   DescribeKeyValueStoreCommand,
+  GetKeyCommand,
   UpdateKeysCommand,
 } from "@aws-sdk/client-cloudfront-keyvaluestore";
+import { signatureV4aContainer } from "@smithy/signature-v4";
 import { CloudFrontKvsWriter } from "../src/kvs-cloudfront.js";
+
+test("importing the writer registers the pure-JS SigV4a signer", () => {
+  // cloudfront-keyvaluestore's endpoint rules use sigv4a; without a registered
+  // signer every DescribeKeyValueStore/UpdateKeys call throws at runtime.
+  assert.equal(typeof signatureV4aContainer.SignatureV4a, "function");
+});
 
 const KVS_ARN = "arn:aws:cloudfront::123456789012:key-value-store/abc";
 
@@ -87,4 +95,52 @@ test("non-conflict errors propagate immediately and conflicts are bounded", asyn
   };
   await assert.rejects(new CloudFrontKvsWriter(KVS_ARN, alwaysConflicts).put("x", "{}"), /busy/);
   assert.equal(attempts, 5);
+});
+
+test("delete tolerates a key that is already gone", async () => {
+  const calls: unknown[] = [];
+  const fake = {
+    send: async (command: unknown) => {
+      calls.push(command);
+      if (command instanceof DescribeKeyValueStoreCommand) return { ETag: "e1" };
+      if (command instanceof UpdateKeysCommand) {
+        throw Object.assign(new Error("key not found"), { name: "ValidationException" });
+      }
+      if (command instanceof GetKeyCommand) {
+        throw Object.assign(new Error("not found"), { name: "ResourceNotFoundException" });
+      }
+      return {};
+    },
+  };
+  await new CloudFrontKvsWriter(KVS_ARN, fake).delete("alpha");
+  const get = calls.find((c) => c instanceof GetKeyCommand) as GetKeyCommand;
+  assert.ok(get, "checks existence with GetKey before swallowing the error");
+  assert.equal(get.input.Key, "alpha");
+});
+
+test("delete still fails if the bulk delete errored but the key exists", async () => {
+  const fake = {
+    send: async (command: unknown) => {
+      if (command instanceof DescribeKeyValueStoreCommand) return { ETag: "e1" };
+      if (command instanceof UpdateKeysCommand) {
+        throw Object.assign(new Error("unexpected"), { name: "ValidationException" });
+      }
+      if (command instanceof GetKeyCommand) return { Key: "alpha", Value: "{}" };
+      return {};
+    },
+  };
+  await assert.rejects(new CloudFrontKvsWriter(KVS_ARN, fake).delete("alpha"), /unexpected/);
+});
+
+test("non-missing-key delete errors propagate without a GetKey call", async () => {
+  const calls: unknown[] = [];
+  const fake = {
+    send: async (command: unknown) => {
+      calls.push(command);
+      if (command instanceof DescribeKeyValueStoreCommand) return { ETag: "e1" };
+      throw Object.assign(new Error("denied"), { name: "AccessDeniedException" });
+    },
+  };
+  await assert.rejects(new CloudFrontKvsWriter(KVS_ARN, fake).delete("alpha"), /denied/);
+  assert.equal(calls.some((c) => c instanceof GetKeyCommand), false);
 });

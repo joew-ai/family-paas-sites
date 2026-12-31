@@ -57,7 +57,7 @@
       `delete_files` updates the record before deleting objects (comment matches behaviour);
       `terraform/.terraform.lock.hcl` is committed (3 platforms); dead `module_ref` local and
       unused `Store.list()` removed; gate throttle defaults 2 rps / burst 5.
-- [x] Tests: 39 total, green offline (typecheck, lint, build, terraform validate/test/fmt).
+- [x] Tests: 43 total, green offline (typecheck, lint, build, terraform validate/test/fmt).
 - [ ] Apply the sites stack — **saved for the end**, together with the family-paas changes
       (M1) in one operator session. No apply has been run yet.
 - [ ] Live spikes after that apply: two-site cache isolation, default host rejection, mcp host

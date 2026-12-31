@@ -1,6 +1,13 @@
+// Registers the pure-JS SigV4a signer. The cloudfront-keyvaluestore data-plane
+// API only advertises the sigv4a auth scheme, and the SDK does not bundle a
+// signer by default; without this import the first KVS call throws "Neither
+// CRT nor JS SigV4a implementation is available". (The CRT variant ships a
+// native module, so the WASM/JS package is the one that bundles cleanly.)
+import "@aws-sdk/signature-v4a";
 import {
   CloudFrontKeyValueStoreClient,
   DescribeKeyValueStoreCommand,
+  GetKeyCommand,
   UpdateKeysCommand,
   type CloudFrontKeyValueStoreClientConfig,
   type DeleteKeyRequestListItem,
@@ -21,18 +28,31 @@ import { assertKvsEntry, type KvsWriter } from "./kvs.js";
  */
 
 export interface KvsKeyClient {
-  send(command: DescribeKeyValueStoreCommand | UpdateKeysCommand): Promise<unknown>;
+  send(
+    command: DescribeKeyValueStoreCommand | GetKeyCommand | UpdateKeysCommand,
+  ): Promise<unknown>;
 }
 
 const MAX_ATTEMPTS = 5;
 
+function errorName(error: unknown): string {
+  return typeof error === "object" && error !== null && "name" in error
+    ? String((error as { name?: string }).name)
+    : "";
+}
+
 function isConflict(error: unknown): boolean {
-  return (
-    typeof error === "object" &&
-    error !== null &&
-    "name" in error &&
-    (error as { name?: string }).name === "ConflictException"
-  );
+  return errorName(error) === "ConflictException";
+}
+
+/** The bulk API rejects a Deletes entry for a key that isn't there. */
+function isMissingKey(error: unknown): boolean {
+  const name = errorName(error);
+  return name === "ValidationException" || name === "ResourceNotFoundException";
+}
+
+function isNotFound(error: unknown): boolean {
+  return errorName(error) === "ResourceNotFoundException";
 }
 
 export class CloudFrontKvsWriter implements KvsWriter {
@@ -52,7 +72,24 @@ export class CloudFrontKvsWriter implements KvsWriter {
   }
 
   async delete(key: string): Promise<void> {
-    await this.update({ Deletes: [{ Key: key }] });
+    try {
+      await this.update({ Deletes: [{ Key: key }] });
+    } catch (error) {
+      // Deleting a key that is already gone should be a no-op (e.g. retrying a
+      // delete_site whose first attempt failed before the KVS write landed).
+      if (!isMissingKey(error)) throw error;
+      if (await this.keyExists(key)) throw error;
+    }
+  }
+
+  private async keyExists(key: string): Promise<boolean> {
+    try {
+      await this.client.send(new GetKeyCommand({ KvsARN: this.kvsArn, Key: key }));
+      return true;
+    } catch (error) {
+      if (isNotFound(error)) return false;
+      throw error;
+    }
   }
 
   private async update(change: {

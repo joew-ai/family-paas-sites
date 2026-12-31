@@ -19,7 +19,11 @@ module "table" {
 
 locals {
   sites_prefix_arn = "${aws_s3_bucket.sites.arn}/sites/*"
-  kvs_rw_actions   = ["cloudfront-keyvaluestore:DescribeKeyValueStore", "cloudfront-keyvaluestore:UpdateKeys"]
+  kvs_rw_actions = [
+    "cloudfront-keyvaluestore:DescribeKeyValueStore",
+    "cloudfront-keyvaluestore:UpdateKeys",
+    "cloudfront-keyvaluestore:GetKey",
+  ]
 
   lambda_assume_role = jsonencode({
     Version = "2012-10-17"
