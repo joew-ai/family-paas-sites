@@ -40,7 +40,7 @@
 
 - [x] Gate Lambda + form + cookie: scrypt verification, per-site token, rotation on code change,
       edge enforcement with redirect; minimum code length 8; separate gate API Gateway with its
-      own 2 rps / burst 5 throttle (429s not cached) so gate traffic cannot starve `/mcp` and the OAuth routes.
+      own 2 rps / burst 5 throttle so gate traffic cannot starve `/mcp` and the OAuth routes.
 - [x] Expiry: `expires_at = last activity + 14d` on every successful mutation; permanent sites
       exempt; `list_sites`/`get_site` expose `expires_at` and `days_remaining`.
 - [x] Daily sweep + EventBridge Scheduler: idempotent delete of S3 prefix, KVS entry, metadata;
@@ -56,7 +56,7 @@
       written objects on a partial-upload failure or when the record update loses the site,
       `delete_files` updates the record before deleting objects (comment matches behaviour);
       `terraform/.terraform.lock.hcl` is committed (3 platforms); dead `module_ref` local and
-      unused `Store.list()` removed; gate throttle defaults 2 rps / burst 5 and 429s not cached.
+      unused `Store.list()` removed; gate throttle defaults 2 rps / burst 5.
 - [x] Tests: 36 total, green offline (typecheck, lint, build, terraform validate/test/fmt).
 - [ ] Apply the sites stack — **saved for the end**, together with the family-paas changes
       (M1) in one operator session. No apply has been run yet.

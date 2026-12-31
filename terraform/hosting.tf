@@ -199,6 +199,10 @@ resource "aws_cloudfront_distribution" "sites" {
   # Error caching only: no response_code / response_page_path (CloudFront requires
   # both together and would replace origin bodies). Missing objects are a real 404
   # because the bucket policy grants ListBucket to the distribution.
+  # CloudFront rejects custom error responses for any ErrorCode outside
+  # [400, 403, 404, 405, 414, 416, 500, 501, 502, 503, 504], so a throttled gate
+  # request (429) cannot be configured here and may sit in the default error
+  # cache briefly; the gate's 2 rps / burst 5 limits make that rare.
   custom_error_response {
     error_code            = 403
     error_caching_min_ttl = 10
@@ -207,12 +211,6 @@ resource "aws_cloudfront_distribution" "sites" {
   custom_error_response {
     error_code            = 404
     error_caching_min_ttl = 10
-  }
-
-  # A throttled gate request (429) is never cached and the origin body passes through.
-  custom_error_response {
-    error_code            = 429
-    error_caching_min_ttl = 0
   }
 
   restrictions {

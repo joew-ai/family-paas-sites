@@ -203,7 +203,9 @@ additions in place, and `heywegner.com` resolves publicly to its Route 53 name s
    `/sites/<slug>/…`, apex/default-host rejection, and a `/__gate*` host-check function so the
    gate page only answers on real site hosts. The bucket policy grants `s3:ListBucket` to the
    distribution so missing objects are a real 404 from S3 (no 403→404 remapping, no per-site
-   `404.html`); custom error responses only set caching TTLs (429 is never cached).
+   `404.html`); custom error responses only set caching TTLs for 403/404 (CloudFront rejects
+   any other ErrorCode, including 429, so a throttled gate response can sit in the default
+   error cache briefly — hence the generous 2 rps / burst 5 gate limits).
 4. MCP server: tools in §4, OAuth scopes, quotas, safe errors, no content/secret logging.
 5. KVS + metadata sync on every mutation.
 6. Spikes/verification (blocking):
@@ -223,8 +225,7 @@ pass.
 
 1. Gate Lambda + form + cookie: scrypt verification, per-site token, rotation on code change,
    safe failures; edge function enforcement with redirect; codes are at least 8 characters; the
-   gate has its own throttled API Gateway (2 rps / burst 5; 429s are never cached) so it cannot
-   starve `/mcp`.
+   gate has its own throttled API Gateway (2 rps / burst 5) so it cannot starve `/mcp`.
 2. Expiry: `expires_at = last_activity + 14d` maintained on every successful mutation; permanent
    sites exempt; `list_sites`/`get_site` expose `expires_at` and days remaining.
 3. Daily sweep Lambda + EventBridge Scheduler: idempotent delete of S3 prefix, KVS entry,
