@@ -59,8 +59,10 @@ function aws(args: string[]): string {
 }
 
 function awsJson<T>(args: string[]): T {
-  const out = aws([...args, "--output", "json"]);
-  return JSON.parse(out) as T;
+  // `dynamodb get-item` prints nothing at all when the item is gone (even with
+  // --output json), so an empty stdout means an empty object here.
+  const out = aws([...args, "--output", "json"]).trim();
+  return (out === "" ? {} : JSON.parse(out)) as T;
 }
 
 function awsFails(args: string[]): boolean {
