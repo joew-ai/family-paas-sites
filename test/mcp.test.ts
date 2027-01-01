@@ -256,3 +256,22 @@ test("an upload at the advertised 2 MiB limit is accepted through /mcp", async (
   assert.equal(body.result?.isError, false);
   assert.equal(body.result?.structuredContent?.byte_count, 2 * 1024 * 1024);
 });
+
+test("edge-changing tools tell the agent about CloudFront propagation", async () => {
+  const world = makeWorld();
+  const handler = makeHttpHandler(world);
+  const { access_token } = await getTokens(world, handler);
+  const listed = await handler(
+    mcpEvent(access_token, { jsonrpc: "2.0", id: 1, method: "tools/list", params: {} }),
+  );
+  const tools = (JSON.parse(listed.body!).result.tools ?? []) as { name: string; description: string }[];
+  for (const name of ["create_site", "put_files", "delete_files", "set_access_code"]) {
+    const tool = tools.find((t) => t.name === name)!;
+    assert.match(tool.description, /CloudFront takes up to about 45 seconds/, name);
+    assert.match(tool.description, /wait about 45 seconds/i, name);
+  }
+  assert.match(
+    tools.find((t) => t.name === "delete_site")!.description,
+    /up to about 45 seconds/,
+  );
+});

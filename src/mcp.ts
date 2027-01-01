@@ -62,6 +62,13 @@ function tool<S extends z.ZodType>(t: {
 const EXPIRY_NOTE =
   "Sites expire 14 days after creation or their last update (any successful upload, file delete, or access-code change resets the window). A site stays forever only after make_site_permanent is called with the user's explicit confirmation.";
 
+// CloudFront pushes a KeyValueStore change to every edge location on its own
+// schedule (typically 10-45 s). Creation, the first upload, access-code
+// changes and deletion all take effect at the edge only after that.
+export const PROPAGATION_NOTE =
+  "CloudFront takes up to about 45 seconds to publish slug and access-code changes to every edge location, so a new or just-updated site may return 404 (or keep its old access code) for that long. " +
+  "Calling the site is not a sync signal. Before telling the user the site is ready, wait about 45 seconds (check the site's URL with curl and retry until it returns 200 with the right content, up to a minute) so you only announce a site you know is live; if that check is not possible, tell the user the site may take up to a minute to appear.";
+
 export const TOOLS: Tool[] = [
   tool({
     name: "create_site",
@@ -70,7 +77,8 @@ export const TOOLS: Tool[] = [
       "Slug: 1-63 lowercase letters, digits or hyphens, not starting/ending with a hyphen, not reserved (mcp, api, gate, www, admin) and not starting with '_'. " +
       "Sites are public by default; pass access_code to gate them behind a shared code (an access code is a simple gate, not identity: domains are public in DNS and certificate transparency). " +
       EXPIRY_NOTE +
-      " Limits: 20 live sites, 500 files and 25 MB per site, 2 MB per file. Compute is not available yet.",
+      " Limits: 20 live sites, 500 files and 25 MB per site, 2 MB per file. Compute is not available yet. " +
+      PROPAGATION_NOTE,
     schema: z.object({
       slug: z.string(),
       title: z.string().optional(),
@@ -90,7 +98,9 @@ export const TOOLS: Tool[] = [
       "Upload or overwrite one or more files in a site. Each file needs a relative path (no leading '/', no '..', no '//', no segment starting with '__') and exactly one of content_text or content_base64. " +
       "content_type is inferred from the path extension when omitted. Files are served with Cache-Control: no-cache (ETag revalidation) unless immutable=true is set for content-addressed assets. " +
       "Each file is limited to 2 MiB, the decoded payload per call to 2 MiB (base64 inflates by a third) and 50 files. " +
-      EXPIRY_NOTE,
+      EXPIRY_NOTE +
+      " " +
+      PROPAGATION_NOTE,
     schema: z.object({
       slug: z.string(),
       files: z
@@ -121,7 +131,7 @@ export const TOOLS: Tool[] = [
   }),
   tool({
     name: "delete_files",
-    description: `Delete files from a site by path (1-100 paths per call). ${EXPIRY_NOTE}`,
+    description: `Delete files from a site by path (1-100 paths per call). ${EXPIRY_NOTE} ${PROPAGATION_NOTE}`,
     schema: z.object({
       slug: z.string(),
       paths: z.array(z.string()).min(1).max(100),
@@ -134,7 +144,9 @@ export const TOOLS: Tool[] = [
     description:
       "Set or remove the access code for a site. Pass a code (8-128 characters) to require visitors to enter it before viewing the site; pass null to make the site public again. " +
       "Changing the code immediately invalidates existing gate cookies. " +
-      EXPIRY_NOTE,
+      EXPIRY_NOTE +
+      " " +
+      PROPAGATION_NOTE,
     schema: z.object({ slug: z.string(), code: z.string().nullable() }),
     annotations: { destructiveHint: false, idempotentHint: true },
     handler: (input, { deps }) => setAccessCode(deps, { slug: input.slug, code: input.code }),
@@ -156,7 +168,8 @@ export const TOOLS: Tool[] = [
   tool({
     name: "delete_site",
     description:
-      "Permanently delete a site and all of its files. Only call this after explicit user confirmation (unless the user already asked for deletion).",
+      "Permanently delete a site and all of its files. Only call this after explicit user confirmation (unless the user already asked for deletion). " +
+      "The site keeps answering for up to about 45 seconds while CloudFront publishes the removal to every edge location.",
     schema: z.object({ slug: z.string() }),
     annotations: { destructiveHint: true, idempotentHint: true },
     handler: (input, { deps }) => deleteSite(deps, input.slug),

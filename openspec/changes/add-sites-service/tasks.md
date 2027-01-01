@@ -57,7 +57,11 @@
       `delete_files` updates the record before deleting objects (comment matches behaviour);
       `terraform/.terraform.lock.hcl` is committed (3 platforms); dead `module_ref` local and
       unused `Store.list()` removed; gate throttle defaults 2 rps / burst 5.
-- [x] Tests: 44 total, green offline (typecheck, lint, build, terraform validate/test/fmt).
+- [x] Propagation guidance: create_site / put_files / delete_files / set_access_code carry a
+      note that CloudFront takes up to ~45 s to publish KVS changes and the agent should poll the
+      URL (curl, up to a minute) before announcing the site live; delete_site notes the removal
+      delay.
+- [x] Tests: 45 total, green offline (typecheck, lint, build, terraform validate/test/fmt).
 - [ ] Apply the sites stack — **saved for the end**, together with the family-paas changes
       (M1) in one operator session. No apply has been run yet.
 - [ ] Live spikes after that apply: two-site cache isolation, default host rejection, mcp host

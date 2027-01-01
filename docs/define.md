@@ -2,7 +2,7 @@
 
 **Status:** Decisions resolved (2026-12-30). M0 done; M1 (family-paas) is with Joe in parallel; M2
 (control plane + Terraform) and M3 (gate, expiry sweep + OAuth pruning, `make_site_permanent`
-tool) are written and validated offline (44 tests, typecheck, lint, build, `terraform validate`,
+tool) are written and validated offline (45 tests, typecheck, lint, build, `terraform validate`,
 mocked `terraform test`). **Terraform applies are saved for the end** — nothing has been applied;
 live spikes follow the final apply session. See `openspec/changes/add-sites-service/tasks.md`.
 **Platform issue:** [josephwegner/family-paas#2](https://github.com/josephwegner/family-paas/issues/2) and
@@ -118,6 +118,12 @@ Stateless Streamable HTTP, JSON responses, request body cap 3 MiB (fits a 2 MiB 
 
 Tool descriptions must state plainly that an access code is a simple gate, not identity, and
 that public sites are discoverable via DNS, Certificate Transparency and crawlers.
+
+Every tool description that changes edge state (create_site, put_files, delete_files,
+set_access_code; delete_site notes removal) also carries the propagation note: CloudFront takes up
+to about 45 seconds to publish KeyValueStore changes, a just-created site may 404 meanwhile, and
+the agent should poll the site URL (curl, retry up to a minute) before announcing the site is
+live — or tell the user it may take up to a minute to appear.
 
 Initial quotas (adjustable): 20 live sites; 500 files / 25 MB per site; 2 MiB per file; 2 MiB
 decoded per call (3 MiB JSON body); compute 256 MB / 5 s per request; log retention 7 days.
