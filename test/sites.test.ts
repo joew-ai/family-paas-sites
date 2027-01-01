@@ -339,9 +339,15 @@ test("the sweep prunes expired OAuth records as well as sites", async () => {
   await world.store.put("REFRESH_TOKEN", "live-refresh", { scope: "sites:manage" }, {
     expiresAt: nowSeconds + 3600,
   });
+  await world.store.put(
+    "CLIENT",
+    "client-expired",
+    { clientId: "client-expired", clientName: "Old", redirectUris: [], issuedAt: 0, expiresAt: 0 },
+    { expiresAt: nowSeconds - 10 },
+  );
 
   const first = await sweepExpired(world.deps);
-  assert.equal(first.deleted_records, 2);
+  assert.equal(first.deleted_records, 3);
   assert.deepEqual(await world.store.listExpired("ACCESS_TOKEN"), []);
   assert.equal(await world.store.get("REFRESH_TOKEN", "live-refresh") !== null, true);
 

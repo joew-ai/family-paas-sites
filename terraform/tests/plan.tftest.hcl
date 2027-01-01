@@ -92,4 +92,25 @@ run "wiring" {
     condition     = aws_cloudfront_origin_request_policy.sites.query_strings_config[0].query_string_behavior == "all"
     error_message = "query strings must reach the API origin (OAuth /authorize parameters)"
   }
+
+  assert {
+    condition     = length(var.allowed_redirects) == 0
+    error_message = "default is open registration (empty strict allow-list)"
+  }
+}
+
+run "strict_allow_list_accepts_loopback_entries" {
+  command = plan
+
+  variables {
+    allowed_redirects = [
+      "https://chatgpt.com/connector_platform_oauth_redirect",
+      "http://127.0.0.1/callback",
+    ]
+  }
+
+  assert {
+    condition     = length(var.allowed_redirects) == 2
+    error_message = "HTTPS and HTTP loopback entries pass validation"
+  }
 }

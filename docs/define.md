@@ -63,7 +63,7 @@ Everything lives in `joe_workload` (tenant `joe`), with Terraform state under
 
   Control plane (API Gateway HTTP API, reachable via mcp.sites.heywegner.com):
     /mcp                     stateless Streamable HTTP MCP Lambda (jev-mcp pattern)
-    /oauth/*                 OAuth 2.1 + PKCE (authorize, token, revoke, discovery) + device-code
+    /oauth/*                 OAuth 2.1 + PKCE (authorize, token, revoke, register, discovery) + device-code
 
   Metadata: on-demand DynamoDB `sites` table — slug, created_at, updated_at, expires_at,
             permanent + permanent_at, scrypt access-code hash, gate token, file count/bytes,
@@ -133,8 +133,15 @@ decoded per call (3 MiB JSON body); compute 256 MB / 5 s per request; log retent
 - **Agent credential** — OAuth 2.1 (authorization code + PKCE) for browser-capable clients and a
   device-code flow for CLI agents; tokens held by the agent platform's connector store, no
   plaintext secrets in repos or shell. Access tokens carry a scope that permits site tools only.
-  Browser clients need their exact redirect URI in `allowed_redirects` (ChatGPT connector and
-  Open WebUI's `https://<webui>/oauth/clients/mcp:<connection-id>/callback` are configured).
+  There is no per-client registration requirement: `allowed_redirects` is empty by default (open
+  registration — any HTTPS redirect URI, or an HTTP loopback address on any port, is accepted at
+  `/authorize` and the code is bound to the exact redirect URI presented there). Clients that
+  insist on dynamic client registration self-register at `POST /register` (RFC 7591; the returned
+  client_id binds to the redirect URIs it registered). Client ID Metadata Documents are not
+  supported (the metadata omits `client_id_metadata_document_supported`). Because redirects are
+  open, the consent page names the client and the destination the code will be sent to, and
+  errors are never redirected to the redirect URI before the password is accepted. A non-empty
+  `allowed_redirects` turns the strict allow-list back on (loopback entries match on any port).
 - **OAuth token storage** — opaque random tokens (32 bytes); only SHA-256 hashes in DynamoDB
   with TTL; the same table powers the per-request lookup. No JWT signing key, no KMS, no
   Secrets Manager (jev-mcp used a KMS RSA key to sign JWTs; nothing here needs local

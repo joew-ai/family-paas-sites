@@ -22,7 +22,10 @@ export interface World {
   advance(ms: number): void;
 }
 
-export function makeWorld(startMs = Date.parse("2026-12-30T12:00:00Z")): World {
+export function makeWorld(
+  startMs = Date.parse("2026-12-30T12:00:00Z"),
+  options: { allowedRedirects?: string[] } = {},
+): World {
   let current = startMs;
   const now = () => current;
   const store = new MemoryStore(now);
@@ -33,7 +36,8 @@ export function makeWorld(startMs = Date.parse("2026-12-30T12:00:00Z")): World {
     issuer: ISSUER,
     resource: RESOURCE,
     allowedSubjects: ["joe"],
-    allowedRedirects: [ALLOWED_REDIRECT],
+    // Empty by default: open registration (any HTTPS or HTTP loopback redirect).
+    allowedRedirects: options.allowedRedirects ?? [],
     passwordHash: hashPassword(PASSWORD),
     store,
     now,

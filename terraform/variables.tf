@@ -97,13 +97,16 @@ variable "allowed_subjects" {
 }
 
 variable "allowed_redirects" {
-  description = "Exact HTTPS redirect URIs allowed for OAuth authorization-code clients"
+  description = "Optional strict allow-list of OAuth redirect URIs. Empty (the default) accepts any HTTPS or HTTP loopback redirect URI."
   type        = list(string)
   default     = []
 
   validation {
-    condition     = alltrue([for uri in var.allowed_redirects : can(regex("^https://[^\\s]+$", uri))])
-    error_message = "Redirect URIs must be exact HTTPS URLs."
+    condition = alltrue([
+      for uri in var.allowed_redirects :
+      can(regex("^https://[^\\s]+$", uri)) || can(regex("^http://(127\\.0\\.0\\.1|localhost|\\[::1\\])(:[0-9]+)?(/[^\\s#]*)?$", uri))
+    ])
+    error_message = "Redirect URIs must be HTTPS URLs or HTTP loopback addresses (127.0.0.1, localhost or [::1])."
   }
 }
 

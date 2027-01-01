@@ -13,11 +13,21 @@ const CHALLENGE_RE = /^[A-Za-z0-9_-]{43,128}$/;
 const STATE_RE = /^[\x20-\x7E]{1,512}$/;
 const USER_CODE_ALPHABET = "BCDFGHJKLMNPQRSTVWXYZ23456789";
 const DEVICE_GRANT = "urn:ietf:params:oauth:grant-type:device_code";
+const MAX_REDIRECT_URI_LENGTH = 2048;
+const MAX_CLIENT_REDIRECT_URIS = 10;
+/** Dynamic registrations are a compatibility shim; they expire like refresh tokens. */
+const CLIENT_TTL_SECONDS = 30 * 24 * 3600;
+const LOOPBACK_HOSTS = new Set(["127.0.0.1", "[::1]", "localhost"]);
 
 export interface OAuthConfig {
   issuer: string;
   resource: string;
   allowedSubjects: string[];
+  /**
+   * Optional strict allow-list of redirect URIs. Empty (the default) means open
+   * registration: any HTTPS redirect URI, or an HTTP loopback address, is accepted
+   * and the code is bound to the exact URI presented at /authorize.
+   */
   allowedRedirects: string[];
   /** scrypt$<salt base64url>$<hash base64url> */
   passwordHash: string;
@@ -63,6 +73,14 @@ interface DeviceUserRecord {
   expiresAt: number;
 }
 
+interface ClientRecord {
+  clientId: string;
+  clientName: string;
+  redirectUris: string[];
+  issuedAt: number;
+  expiresAt: number;
+}
+
 // --- password hashing --------------------------------------------------------
 
 const PASSWORD_RE = /^scrypt\$([A-Za-z0-9_-]{16,64})\$([A-Za-z0-9_-]{32,128})$/;
@@ -88,6 +106,50 @@ export function s256(verifier: string): string {
   return createHash("sha256").update(verifier, "utf8").digest("base64url");
 }
 
+// --- redirect URIs -----------------------------------------------------------
+
+function isLoopbackRedirect(url: URL): boolean {
+  return url.protocol === "http:" && LOOPBACK_HOSTS.has(url.hostname);
+}
+
+/**
+ * Accept an HTTPS redirect URI, or an HTTP loopback one (RFC 8252): 127.0.0.1,
+ * [::1] or localhost on any port. Returns the parsed URL, or null when the value
+ * is not an acceptable redirect target.
+ */
+export function acceptableRedirectUri(value: string): URL | null {
+  if (value.length < 1 || value.length > MAX_REDIRECT_URI_LENGTH) return null;
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    return null;
+  }
+  if (url.hash || url.username || url.password) return null;
+  if (url.protocol === "https:" || isLoopbackRedirect(url)) return url;
+  return null;
+}
+
+/**
+ * Exact string match, except that loopback redirects match on any port
+ * (RFC 8252 §7.3 / OAuth 2.1 §2.3.1).
+ */
+export function redirectMatches(value: string, registered: string[]): boolean {
+  if (registered.includes(value)) return true;
+  const candidate = acceptableRedirectUri(value);
+  if (!candidate || !isLoopbackRedirect(candidate)) return false;
+  return registered.some((entry) => {
+    const parsed = acceptableRedirectUri(entry);
+    return (
+      parsed !== null &&
+      isLoopbackRedirect(parsed) &&
+      parsed.hostname === candidate.hostname &&
+      parsed.pathname === candidate.pathname &&
+      parsed.search === candidate.search
+    );
+  });
+}
+
 
 // --- metadata ----------------------------------------------------------------
 
@@ -104,7 +166,7 @@ export function authorizationServerMetadata(issuer: string) {
     token_endpoint_auth_methods_supported: ["none"],
     revocation_endpoint_auth_methods_supported: ["none"],
     scopes_supported: [SCOPE],
-    client_id_metadata_document_supported: true,
+    registration_endpoint: `${issuer}/register`,
     authorization_response_iss_parameter_supported: true,
   };
 }
@@ -228,6 +290,86 @@ const AUTHORIZE_KEYS = [
   "resource",
 ];
 
+// --- client registration (RFC 7591) ------------------------------------------
+
+/**
+ * Dynamic Client Registration. Registration is unauthenticated and is only a
+ * compatibility shim: it gives clients that insist on a registration_endpoint a
+ * client_id and records their redirect URIs so /authorize can bind to them. It is
+ * not a trust boundary — unknown client_ids are accepted with any valid redirect
+ * URI unless a strict allow-list is configured.
+ */
+export async function handleRegister(
+  body: string,
+  contentType: string | undefined,
+  config: OAuthConfig,
+): Promise<OAuthResult> {
+  const invalid = (description: string) => oauthError(400, "invalid_client_metadata", description);
+  if (!contentType?.toLowerCase().startsWith("application/json")) {
+    return invalid("registration requests must be application/json");
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(body);
+  } catch {
+    return invalid("body is not valid JSON");
+  }
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+    return invalid("body must be a JSON object");
+  }
+  const meta = parsed as Record<string, unknown>;
+
+  const rawRedirects = meta.redirect_uris;
+  if (
+    !Array.isArray(rawRedirects) ||
+    rawRedirects.length < 1 ||
+    rawRedirects.length > MAX_CLIENT_REDIRECT_URIS ||
+    rawRedirects.some((value) => typeof value !== "string" || acceptableRedirectUri(value) === null)
+  ) {
+    return invalid(
+      `redirect_uris must be 1-${MAX_CLIENT_REDIRECT_URIS} HTTPS URLs or HTTP loopback addresses`,
+    );
+  }
+  const redirectUris = [...new Set(rawRedirects as string[])];
+
+  const authMethod = meta.token_endpoint_auth_method;
+  if (authMethod !== undefined && authMethod !== "none") {
+    return invalid("only token_endpoint_auth_method none is supported");
+  }
+  const grantTypes = meta.grant_types ?? ["authorization_code", "refresh_token"];
+  if (
+    !Array.isArray(grantTypes) ||
+    !grantTypes.includes("authorization_code") ||
+    grantTypes.some((grant) => grant !== "authorization_code" && grant !== "refresh_token")
+  ) {
+    return invalid("grant_types must be a subset of authorization_code and refresh_token");
+  }
+  const responseTypes = meta.response_types ?? ["code"];
+  if (!Array.isArray(responseTypes) || responseTypes.length !== 1 || responseTypes[0] !== "code") {
+    return invalid('response_types must be ["code"]');
+  }
+  const clientName =
+    typeof meta.client_name === "string" && meta.client_name.trim()
+      ? meta.client_name.trim().slice(0, 200)
+      : "Unnamed client";
+
+  const now = nowSeconds(config);
+  const clientId = `client-${randomToken(18)}`;
+  const expiresAt = now + CLIENT_TTL_SECONDS;
+  const record: ClientRecord = { clientId, clientName, redirectUris, issuedAt: now, expiresAt };
+  await config.store.put("CLIENT", clientId, record, { expiresAt });
+  return jsonResult(201, {
+    client_id: clientId,
+    client_id_issued_at: now,
+    client_name: clientName,
+    redirect_uris: redirectUris,
+    grant_types: grantTypes,
+    response_types: ["code"],
+    token_endpoint_auth_method: "none",
+    scope: SCOPE,
+  });
+}
+
 // --- authorization endpoint --------------------------------------------------
 
 async function storeAuthCode(store: Store, code: string, record: AuthCodeRecord): Promise<void> {
@@ -246,25 +388,44 @@ export async function handleAuthorize(
 ): Promise<OAuthResult> {
   const params = method === "POST" ? parseParams(body, contentType) : new URLSearchParams(rawQuery);
   const redirectUri = params.get("redirect_uri") ?? "";
-  const redirectAllowed = config.allowedRedirects.includes(redirectUri);
+  const redirect = acceptableRedirectUri(redirectUri);
   const state = params.get("state");
-  const fail = (error: string, description: string): OAuthResult =>
-    redirectAllowed
+  // Errors are only sent back to the redirect URI after the password was accepted;
+  // otherwise an unauthenticated /authorize link would be an open redirector.
+  const fail = (error: string, description: string, authenticated = false): OAuthResult =>
+    authenticated && redirect !== null
       ? redirectWith(redirectUri, {
           error,
           error_description: description,
           ...(state && STATE_RE.test(state) ? { state } : {}),
         })
-      : oauthError(400, error, description);
+      : htmlResult(
+          400,
+          "Authorization error",
+          `<h1>Authorization error</h1><p>${escapeHtml(description)}</p>`,
+        );
 
   if (params.get("response_type") !== "code") {
     return fail("unsupported_response_type", "response_type must be code");
   }
   const clientId = params.get("client_id");
   if (!clientId || clientId.length > 200) return fail("invalid_request", "client_id is required");
-  if (!redirectAllowed) return oauthError(400, "invalid_request", "redirect_uri is not allowed");
+  if (redirect === null) {
+    return fail(
+      "invalid_request",
+      "redirect_uri must be an HTTPS URL or an HTTP loopback address (127.0.0.1, [::1] or localhost)",
+    );
+  }
+  const client = await config.store.get<ClientRecord>("CLIENT", clientId);
+  const strict = config.allowedRedirects.length > 0;
+  if (
+    (strict && !redirectMatches(redirectUri, config.allowedRedirects)) ||
+    (client !== null && !redirectMatches(redirectUri, client.redirectUris))
+  ) {
+    return fail("invalid_request", "redirect_uri is not allowed for this client");
+  }
   if (state !== null && !STATE_RE.test(state)) {
-    return oauthError(400, "invalid_request", "state is malformed");
+    return fail("invalid_request", "state is malformed");
   }
   const challenge = params.get("code_challenge") ?? "";
   if (params.get("code_challenge_method") !== "S256" || !CHALLENGE_RE.test(challenge)) {
@@ -279,34 +440,34 @@ export async function handleAuthorize(
     return fail("invalid_scope", "unsupported scope");
   }
 
-  if (method === "GET") {
-    return htmlResult(
-      200,
-      "Authorize",
-      `<h1>Authorize access</h1><p>Sign in to grant this client access to your sites.</p>` +
+  const clientLabel = client?.clientName ? `${client.clientName} (${clientId})` : clientId;
+  const destination = redirect.origin;
+  const consent = (statusCode: number, title: string, note = ""): OAuthResult =>
+    htmlResult(
+      statusCode,
+      title,
+      `<h1>Authorize access</h1>` +
+        (note ? `<p>${escapeHtml(note)}</p>` : "") +
+        `<p><strong>${escapeHtml(clientLabel)}</strong> is asking for access to your sites.</p>` +
+        `<p>After you sign in, a one-time code will be sent to <strong>${escapeHtml(destination)}</strong>:</p>` +
+        `<p><code>${escapeHtml(redirectUri)}</code></p>` +
+        `<p>Only continue if you started this from that address. If you did not, close this page.</p>` +
         `<form method="post" action="/authorize">` +
         hiddenInputs(params, AUTHORIZE_KEYS) +
         `<label for="password">Password</label>` +
         `<input id="password" name="password" type="password" autocomplete="current-password" required>` +
         `<button type="submit">Authorize</button></form>`,
     );
-  }
+
+  if (method === "GET") return consent(200, "Authorize");
   if (method !== "POST") return oauthError(405, "invalid_request", "method not allowed");
 
   if (!passwordMatches(params.get("password"), config.passwordHash)) {
-    return htmlResult(
-      401,
-      "Sign in failed",
-      `<h1>Sign in failed</h1><form method="post" action="/authorize">` +
-        hiddenInputs(params, AUTHORIZE_KEYS) +
-        `<label for="password">Password</label>` +
-        `<input id="password" name="password" type="password" autocomplete="current-password" required>` +
-        `<button type="submit">Authorize</button></form>`,
-    );
+    return consent(401, "Sign in failed", "Password was not accepted.");
   }
 
   const subject = config.allowedSubjects[0];
-  if (!subject) return oauthError(503, "server_error", "no subjects configured");
+  if (!subject) return fail("server_error", "no subjects configured", true);
   const code = randomToken(32);
   const record: AuthCodeRecord = {
     clientId,
@@ -318,6 +479,11 @@ export async function handleAuthorize(
     expiresAt: nowSeconds(config) + AUTH_CODE_TTL_SECONDS,
   };
   await storeAuthCode(config.store, code, record);
+  if (client !== null) {
+    // Keep an actively used dynamic registration alive.
+    const expiresAt = nowSeconds(config) + CLIENT_TTL_SECONDS;
+    await config.store.put("CLIENT", clientId, { ...client, expiresAt }, { expiresAt });
+  }
   return redirectWith(redirectUri, {
     code,
     ...(state ? { state } : {}),

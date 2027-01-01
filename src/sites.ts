@@ -453,6 +453,7 @@ const PRUNABLE_RECORD_KINDS = [
   "REFRESH_TOKEN",
   "DEVICE_CODE",
   "DEVICE_USER",
+  "CLIENT",
 ] as const;
 
 export async function sweepExpired(deps: SiteDeps): Promise<SweepResult> {
@@ -475,8 +476,9 @@ export async function sweepExpired(deps: SiteDeps): Promise<SweepResult> {
       result.failed.push(site.slug);
     }
   }
-  // OAuth auth codes, access/refresh tokens and device-flow records are stored
-  // with an expiresAt; the table has no DynamoDB TTL, so prune them here.
+  // OAuth auth codes, access/refresh tokens, device-flow records and dynamic
+  // client registrations are stored with an expiresAt; the table has no
+  // DynamoDB TTL, so prune them here.
   for (const kind of PRUNABLE_RECORD_KINDS) {
     for (const id of await deps.store.listExpired(kind)) {
       await deps.store.delete(kind, id);

@@ -5,14 +5,13 @@ site_label           = "sites"
 parent_zone_id       = "Z04802563J48YU63QA7ML"
 parent_dns_role_arn  = "arn:aws:iam::847547469929:role/family-paas-joe-dns"
 
-allowed_subjects  = ["joe"]
-# OAuth clients allowed to receive authorization codes. ChatGPT connector plus
-# Open WebUI's MCP callback (one per tool-server connection id):
-#   https://ai.joewegner.com/oauth/clients/mcp:<connection-id>/callback
-allowed_redirects = [
-  "https://chatgpt.com/connector_platform_oauth_redirect",
-  "https://ai.joewegner.com/oauth/clients/mcp:sites/callback",
-]
+allowed_subjects = ["joe"]
+# Optional strict allow-list of OAuth redirect URIs. Leave empty (the default) for
+# open registration: any HTTPS redirect URI, or an HTTP loopback address
+# (127.0.0.1 / [::1] / localhost, any port), is accepted, and each authorization
+# code is bound to the exact redirect URI presented at /authorize. A non-empty
+# list restricts /authorize to these URIs only.
+allowed_redirects = []
 allowed_origins   = ["https://chatgpt.com"]
 
 # Generate with:

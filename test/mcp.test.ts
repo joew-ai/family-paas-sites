@@ -92,10 +92,33 @@ test("initialize, tools/list and protocol checks", async () => {
   );
   assert.equal(notify.statusCode, 202);
 
+  const badge = parse(
+    await handler(
+      mcpEvent(access_token, {
+        jsonrpc: "2.0",
+        id: 9,
+        method: "initialize",
+        params: {
+          protocolVersion: "2025-11-25",
+          capabilities: {},
+          clientInfo: { name: "test", version: "0.0.0" },
+        },
+      }, { headers: { "mcp-protocol-version": "2025-11-25" } }),
+    ),
+  );
+  assert.equal((badge.result as Record<string, unknown>).protocolVersion, "2025-11-25");
+
   const badVersion = await handler(
     mcpEvent(access_token, INIT, { headers: { "mcp-protocol-version": "1999-01-01" } }),
   );
   assert.equal(badVersion.statusCode, 400);
+  const versionError = parse(badVersion).error as {
+    code: number;
+    data: { supported: string[]; requested: string };
+  };
+  assert.equal(versionError.code, -32022);
+  assert.deepEqual(versionError.data.supported, ["2025-11-25", "2025-06-18", "2025-03-26"]);
+  assert.equal(versionError.data.requested, "1999-01-01");
 
   const wrongContentType = await handler(
     mcpEvent(access_token, INIT, { headers: { "content-type": "text/plain" } }),

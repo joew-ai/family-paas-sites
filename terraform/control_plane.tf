@@ -223,6 +223,7 @@ locals {
     "POST /authorize",
     "POST /token",
     "POST /revoke",
+    "POST /register",
     "POST /device_authorization",
     "GET /device",
     "POST /device",

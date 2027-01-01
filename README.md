@@ -67,11 +67,34 @@ npm run deploy:lambdas  # later code-only updates: update code, publish, advance
 | `SITES_BUCKET` | private content bucket name |
 | `SITES_KVS_ARN` | CloudFront KeyValueStore ARN (data-plane `UpdateKeys` via cloudfront-keyvaluestore) |
 | `OAUTH_ALLOWED_SUBJECTS` | JSON array of subjects allowed to authorize (e.g. `["joe"]`) |
-| `OAUTH_ALLOWED_REDIRECTS` | JSON array of exact HTTPS redirect URIs for OAuth clients |
+| `OAUTH_ALLOWED_REDIRECTS` | Optional strict allow-list of OAuth redirect URIs; empty (default) accepts any HTTPS or HTTP loopback redirect URI |
 | `OAUTH_PASSWORD_HASH` | `scrypt$<salt base64url>$<hash base64url>` for the operator login |
 | `ALLOWED_ORIGINS` | JSON array of browser Origins allowed to call `/mcp` (may be `[]`) |
 
 `lambdas/gate`: `SITES_TABLE`. `lambdas/sweep`: `SITES_TABLE`, `SITES_BUCKET`, `SITES_KVS_ARN`.
+
+## OAuth clients
+
+There is no per-harness allow-list by default. `/authorize` accepts any HTTPS redirect URI, or an
+HTTP loopback address (`127.0.0.1`, `[::1]`, `localhost`) on any port, and binds the one-time code
+to the exact redirect URI the client presented (the token exchange must repeat it). PKCE S256 and
+the operator password are still mandatory.
+
+- `POST /register` implements unauthenticated Dynamic Client Registration (RFC 7591) as a
+  compatibility shim for clients that require a `registration_endpoint`: it returns a client_id
+  whose registered redirect URIs are then enforced at `/authorize`. Registration is not a trust
+  boundary; unknown client_ids are accepted in open mode. Records expire after 30 days unless
+  refreshed by a successful authorization and are pruned by the sweep.
+- Client ID Metadata Documents are not supported; the metadata does not advertise them.
+- The consent page names the client_id (and registered client_name) and the destination the code
+  will be sent to. Errors are never redirected to the redirect URI before the password is
+  accepted, so `/authorize` cannot be used as an open redirector.
+- Setting `allowed_redirects` (Terraform `OAUTH_ALLOWED_REDIRECTS`) to a non-empty list switches
+  back to strict allow-list mode; loopback entries match on any port.
+
+MCP protocol versions served: `2025-11-25`, `2025-06-18`, `2025-03-26`. Other versions (including
+`2026-07-28`, the stateless "modern" era) get a `-32022 UnsupportedProtocolVersionError` listing
+the supported versions.
 
 ## Permanence
 

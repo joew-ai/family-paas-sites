@@ -5,6 +5,7 @@ import {
   handleAuthorize,
   handleDeviceAuthorization,
   handleDevicePage,
+  handleRegister,
   handleRevoke,
   handleToken,
   protectedResourceMetadata,
@@ -86,6 +87,11 @@ export function createHttpHandler(config: HttpConfig) {
     if (path === "/revoke") {
       return method === "POST"
         ? toResult(await handleRevoke(body, contentType, config.oauth))
+        : json(405, { error: "method_not_allowed" }, { allow: "POST" });
+    }
+    if (path === "/register") {
+      return method === "POST"
+        ? toResult(await handleRegister(body, contentType, config.oauth))
         : json(405, { error: "method_not_allowed" }, { allow: "POST" });
     }
     if (path === "/device_authorization") {

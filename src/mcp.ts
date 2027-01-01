@@ -17,7 +17,10 @@ import {
 // Large enough for the advertised 2 MiB decoded upload once base64 inflation
 // (4/3) and JSON overhead are included. API Gateway HTTP API accepts 10 MB.
 export const MAX_REQUEST_BYTES = 3 * 1024 * 1024;
-const PROTOCOL_VERSIONS = ["2025-06-18", "2025-03-26"];
+// Newest first; the first entry is what initialize falls back to for an unknown
+// requested version. 2026-07-28 (the stateless "modern" era, no initialize
+// handshake, server/discover, _meta versioning) is not implemented here.
+const PROTOCOL_VERSIONS = ["2025-11-25", "2025-06-18", "2025-03-26"];
 const SERVER_NAME = "family-paas-sites";
 const SERVER_VERSION = "0.1.0";
 
@@ -268,7 +271,17 @@ export function createMcpHandler(config: McpConfig) {
     if (method !== "POST") return reply(405, undefined, { allow: "POST" });
     const protocolVersion = headers["mcp-protocol-version"];
     if (protocolVersion && !PROTOCOL_VERSIONS.includes(protocolVersion)) {
-      return reply(400, { error: "Unsupported protocol version" });
+      // Structured UnsupportedProtocolVersionError: lets newer clients (notably
+      // 2026-07-28, which is not supported) fall back to a version we do serve.
+      return reply(400, {
+        jsonrpc: "2.0",
+        id: null,
+        error: {
+          code: -32022,
+          message: "Unsupported protocol version",
+          data: { supported: PROTOCOL_VERSIONS, requested: protocolVersion },
+        },
+      });
     }
     if (!headers["content-type"]?.toLowerCase().startsWith("application/json")) {
       return reply(415, { error: "JSON required" });

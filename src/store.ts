@@ -33,7 +33,8 @@ export type RecordKind =
   | "ACCESS_TOKEN"
   | "REFRESH_TOKEN"
   | "DEVICE_CODE"
-  | "DEVICE_USER";
+  | "DEVICE_USER"
+  | "CLIENT";
 
 export interface StoreRecord<T> {
   id: string;

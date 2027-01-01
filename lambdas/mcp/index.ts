@@ -2,6 +2,7 @@ import type { APIGatewayProxyHandlerV2, APIGatewayProxyStructuredResultV2 } from
 import { createAuthenticator } from "../../src/auth.js";
 import { createHttpHandler, type HttpConfig } from "../../src/http.js";
 import { CloudFrontKvsWriter } from "../../src/kvs-cloudfront.js";
+import { acceptableRedirectUri } from "../../src/oauth.js";
 import { S3ObjectStore } from "../../src/objects.js";
 import { DynamoStore } from "../../src/store.js";
 
@@ -36,11 +37,14 @@ function build(): HttpConfig {
     kvs: new CloudFrontKvsWriter(required("SITES_KVS_ARN")),
   };
   const allowedSubjects = jsonList("OAUTH_ALLOWED_SUBJECTS", false);
-  const allowedRedirects = jsonList("OAUTH_ALLOWED_REDIRECTS", true).map((value) => {
-    const url = new URL(value);
-    if (url.protocol !== "https:") throw new Error("Redirect URIs must be HTTPS");
-    return url.toString();
-  });
+  // Empty list = open registration (any HTTPS or HTTP loopback redirect URI).
+  // A non-empty list switches /authorize into strict allow-list mode.
+  const allowedRedirects = jsonList("OAUTH_ALLOWED_REDIRECTS", true);
+  for (const value of allowedRedirects) {
+    if (acceptableRedirectUri(value) === null) {
+      throw new Error("OAUTH_ALLOWED_REDIRECTS entries must be HTTPS URLs or HTTP loopback addresses");
+    }
+  }
   const allowedOrigins = jsonList("ALLOWED_ORIGINS", true);
   const passwordHash = required("OAUTH_PASSWORD_HASH");
   return {
